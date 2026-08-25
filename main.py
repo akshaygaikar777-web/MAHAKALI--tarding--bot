@@ -413,22 +413,7 @@ async def main():
         await app_instance.updater.start_polling()
         while True:
             await asyncio.sleep(1)
-
-              import os
-import threading
-from flask import Flask
-
-web_app = Flask(__name__)
-
-@web_app.route('/')
-def health_check():
-    return "Mahakali Supreme Engine is 100% Active & Running 24/7!"
-
-def run_web():
-    port = int(os.environ.get("PORT", 10000))
-    web_app.run(host="0.0.0.0", port=port)
-    
-   import os
+import os
 import threading
 from flask import Flask
 
@@ -448,4 +433,4 @@ if __name__ == '__main__':
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
         logger.info("Engine Shutdown Cleanly.")
-     
+        
