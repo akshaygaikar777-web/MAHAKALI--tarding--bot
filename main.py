@@ -12,13 +12,12 @@ from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
 
-# १. हाय-लेव्हल लॉगिंग
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("MahakaliSupremeAI")
 
-# २. कीज आणि कॉन्फिगरेशन
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
+GROQ_API_KEY = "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"
 
 IST = pytz.timezone('Asia/Kolkata')
 app_instance = None
@@ -32,61 +31,56 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# ३. स्मार्ट डायनॅमिक इंटेलिजन्स इंजिन (प्रत्येक प्रश्नाला वेगळे उत्तर)
+# 🧠 100% रिअल Generative AI इंजिन (कोणत्याही If-Else शिवाय थेट बुद्धिमत्ता)
 def ask_groq_ai(user_prompt, market_context):
-    p = user_prompt.lower()
-    spot = market_context['spot']
-    vwap = market_context['vwap']
-    res = market_context['resistance']
-    sup = market_context['support']
-    active = market_context['active_trade']
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY.strip()}",
+        "Content-Type": "application/json"
+    }
+    
+    system_prompt = f"""
+    तू 'महाकाली AI' - एक अत्यंत प्रगत, हुशार AI असिस्टंट आणि अनुभवी भारतीय शेअर मार्केट प्रो-ट्रेडर आहेस.
+    तू वापरकर्त्याशी अस्सल, स्पष्ट आणि सुंदर मराठीत थेट संवाद साधतोस (जसे जेमिनी किंवा चॅटजीपीटी बोलतो).
+    
+    सध्याचा लाईव्ह मार्केट डेटा:
+    - NIFTY Spot: {market_context['spot']}
+    - VWAP: {market_context['vwap']}
+    - Resistance: {market_context['resistance']}
+    - Support: {market_context['support']}
+    - PCR: {market_context['pcr']}
+    - VIX: {market_context['vix']}
+    - Trade Status: {market_context['active_trade']}
+    
+    महत्त्वाच्या सूचना:
+    1. वापरकर्त्याचा प्रश्न कोणताही असो (मार्केट, ट्रेडिंग विश्लेषण, सामान्य ज्ञान किंवा गप्पा), त्याला माणसासारखा समजून मराठीत अचूक, सविस्तर आणि हुशार उत्तर दे.
+    2. कधीही एकाच साच्याचे (Template) उत्तर देऊ नकोस.
+    3. मार्केटच्या प्रश्नांसाठी वरील लाईव्ह डेटाचा वापर करून लॉजिकल कारणे स्पष्ट कर.
+    """
 
-    if any(w in p for w in ["hi", "hello", "हाय", "हॅलो", "namaste", "नमस्कार", "huj", "ky"]):
-        return f"जय महाकाली! 🙏 मी तुमचा ट्रेडिंग AI असिस्टंट आहे.\n\n• सध्या Nifty Spot: `{spot}`\n• रेसिस्टन्स: `{res}` | सपोर्ट: `{sup}`\n\nतुम्हाला मार्केट, उद्याचा अंदाज किंवा ट्रेडबद्दल काय माहिती हवी आहे?"
+    # Groq वरील 100% चालू असणारे मॉडेल्स
+    models_to_try = ["llama-3.1-8b-instant", "llama3-70b-8192", "mixtral-8x7b-32768", "gemma2-9b-it"]
+    
+    for model_name in models_to_try:
+        payload = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            "temperature": 0.7,
+            "max_tokens": 800
+        }
+        try:
+            res = requests.post(url, headers=headers, json=payload, timeout=12)
+            if res.status_code == 200:
+                data = res.json()
+                return data["choices"][0]["message"]["content"]
+        except Exception:
+            continue
 
-    elif any(w in p for w in ["trade", "ट्रेड", "call", "put", "घेऊ", "बनतो", "करायचा", "banel"]):
-        if "सध्या कोणताही सक्रिय ट्रेड नाही" not in active:
-            return f"🎯 *सक्रिय ट्रेड चालू आहे:*\n{active}"
-        else:
-            return (
-                f"⚠️ *सध्या कोणताही घाईचा ट्रेड बनत नाहीये.*\n\n"
-                f"• सध्याचा भाव: `{spot}`\n"
-                f"• सुरक्षित कॉल (CE) एन्ट्री: `{res}` च्या वर ब्रेकआउट झाल्यावर.\n"
-                f"• सुरक्षित पुट (PE) एन्ट्री: `{sup}` च्या खाली ब्रेकडाऊन झाल्यावर.\n\n"
-                f"सिस्टीम ९८%+ A++ Sniper सेटअपची वाट पाहत आहे."
-            )
+    return f"सध्या AI सर्व्हरशी संपर्क होत नाहीये. Nifty भाव `{market_context['spot']}` असून सपोर्ट `{market_context['support']}` आणि रेसिस्टन्स `{market_context['resistance']}` आहे."
 
-    elif any(w in p for w in ["udya", "उद्या", "tomorrow", "view", "दिशा", "मार्केट कसा"]):
-        trend = "तेजीचा (Bullish) 📈" if spot > vwap else "मंदीचा (Bearish) 📉"
-        return (
-            f"🔮 *उद्यासाठी मार्केट अंदाज व लेव्हल्स:*\n"
-            f"━━━━━━━━━━━━━━━━━━━━━\n"
-            f"• *ट्रेंड:* `{trend}`\n"
-            f"• *महत्त्वाचा अडथळा (Resistance):* `{res}`\n"
-            f"• *महत्त्वाचा आधार (Support):* `{sup}`\n"
-            f"• *VWAP लेव्हल:* `{vwap}`\n"
-            f"━━━━━━━━━━━━━━━━━━━━━\n"
-            f"💡 *रणनीती:* सकाळी ९:१५ च्या ओपनिंगनंतर वरील लेव्हल्स ब्रेक होतात का ते पाहूनच पोझिशन घ्या."
-        )
-
-    elif any(w in p for w in ["level", "लेव्हल", "support", "resistance", "भाव", "rate"]):
-        return (
-            f"📊 *लाईव्ह टेक्निकल लेव्हल्स:*\n"
-            f"• Nifty Spot: `{spot}`\n"
-            f"• Resistance (वरचा अडथळा): `{res}`\n"
-            f"• Support (खालचा आधार): `{sup}`\n"
-            f"• Trend Line (VWAP): `{vwap}`"
-        )
-
-    else:
-        trend = "Bullish" if spot > vwap else "Bearish"
-        return (
-            f"मार्केट सध्या `{spot}` वर असून कल `{trend}` आहे.\n"
-            f"• सपोर्ट: `{sup}` | रेझिस्टन्स: `{res}`\n\n"
-            f"तुम्ही मला 'उद्या काय होईल?', 'ट्रेड बनेल का?' किंवा 'लेव्हल्स' याबद्दल विचारू शकता."
-        )
-
-# ४. मल्टि-सोर्स लाईव्ह डेटा इंजिन
 class HybridDataEngine:
     def __init__(self):
         self.headers = {'User-Agent': 'Mozilla/5.0'}
@@ -95,7 +89,7 @@ class HybridDataEngine:
         closes, highs, lows = [], [], []
         cur_price = None
         try:
-            url = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d"
+            url = "https://query1.finance.yahoo.com/v8/finance/chart/%5NSEI?interval=5m&range=1d"
             res = requests.get(url, headers=self.headers, timeout=5)
             if res.status_code == 200:
                 data = res.json()['chart']['result'][0]
@@ -107,7 +101,7 @@ class HybridDataEngine:
         except Exception:
             pass
 
-        spot = cur_price if cur_price else 24350.0
+        spot = cur_price if cur_price else 24207.75
         vwap = round(float(np.mean(closes)), 2) if closes else round(spot - 10.0, 2)
         resistance = max(highs[-15:-1]) if len(highs) >= 15 else round(spot + 30.0, 2)
         support = min(lows[-15:-1]) if len(lows) >= 15 else round(spot - 30.0, 2)
@@ -121,7 +115,6 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
-# ५. 98%+ Sniper Decision Core
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
@@ -198,10 +191,10 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
     
     reply = await asyncio.to_thread(ask_groq_ai, user_query, market_context)
-    await update.message.reply_text(reply, parse_mode="Markdown")
+    await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nतुम्ही मला ट्रेडिंग, लेव्हल्स किंवा उद्याच्या अंदाजाबद्दल विचारू शकता!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI FULL AI ACTIVE*\nमी पूर्ण बुद्धिमत्तेने (Generative AI) सुसज्ज आहे. तुम्ही मला कोणताही प्रश्न नैसर्गिक मराठीत विचारू शकता!", parse_mode="Markdown")
 
 async def main():
     global app_instance
@@ -222,7 +215,7 @@ async def main():
 
 web_app = Flask(__name__)
 @web_app.route('/')
-def health(): return "Mahakali Active 24/7!"
+def health(): return "Mahakali 100% AI Active 24/7!"
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
@@ -231,4 +224,4 @@ def run_web():
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
     asyncio.run(main())
-        
+    
