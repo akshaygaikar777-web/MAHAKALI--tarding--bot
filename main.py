@@ -31,6 +31,7 @@ MASTER_STATE = {
     "daily_history": []
 }
 
+# 🚀 ऑटो-फॉलओव्हर AI इंजिन (कोणतेही मॉडेल बंद असले तरी इतर मॉडेलवरून उत्तर देईल!)
 def ask_groq_ai(user_prompt, market_context):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
@@ -40,7 +41,7 @@ def ask_groq_ai(user_prompt, market_context):
     
     system_instruction = f"""
     तू 'महाकाली AI ट्रेडिंग असिस्टंट' आहेस.
-    तू एक अत्यंत हुशार, अनुभवी प्रो-ट्रेडर आणि मित्रासारखा अस्सल मराठीत बोलतोस.
+    तू अत्यंत हुशार, अनुभवी प्रो-ट्रेडर आणि मित्रासारखा अस्सल मराठीत बोलतोस.
     
     सध्याचा मार्केट संदर्भ:
     - Nifty Spot भाव: {market_context['spot']}
@@ -53,29 +54,39 @@ def ask_groq_ai(user_prompt, market_context):
     
     सूचना:
     1. वापरकर्त्याच्या प्रश्नाला मराठीत मानवी, हुशार आणि स्पष्ट शैलीत उत्तर दे.
-    2. ट्रेडिंगबद्दल विचारल्यास या लेव्हल्सचा आधार घे.
-    3. इतर कोणत्याही विषयावर विचारल्यास सामान्य AI प्रमाणे उत्कृष्ट उत्तर दे.
+    2. ट्रेडिंगबद्दल विचारल्यास या लेव्हल्सचा संदर्भ घे.
+    3. इतर कोणत्याही विषयावर विचारल्यास सामान्य हुशार AI प्रमाणे उत्तर दे.
     """
     
-    payload = {
-        "model": "llama-3.3-70b-versatile",
-        "messages": [
-            {"role": "system", "content": system_instruction},
-            {"role": "user", "content": user_prompt}
-        ],
-        "temperature": 0.6,
-        "max_tokens": 600
-    }
+    # सर्व अधिकृत मॉडेल्सची यादी (एकाने काम नाही केले तर दुसरा वापरेल)
+    candidate_models = [
+        "llama-3.3-70b-versatile",
+        "llama3-70b-8192",
+        "llama3-8b-8192",
+        "mixtral-8x7b-32768",
+        "gemma2-9b-it"
+    ]
     
-    try:
-        res = requests.post(url, headers=headers, json=payload, timeout=15)
-        if res.status_code == 200:
-            data = res.json()
-            return data["choices"][0]["message"]["content"]
-        else:
-            return f"AI सर्व्हर प्रतिसाद त्रुटी: Code {res.status_code} - {res.text}"
-    except Exception as e:
-        return f"AI नेटवर्क त्रुटी: {e}"
+    for model_name in candidate_models:
+        payload = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": system_instruction},
+                {"role": "user", "content": user_prompt}
+            ],
+            "temperature": 0.6,
+            "max_tokens": 600
+        }
+        
+        try:
+            res = requests.post(url, headers=headers, json=payload, timeout=12)
+            if res.status_code == 200:
+                data = res.json()
+                return data["choices"][0]["message"]["content"]
+        except Exception:
+            continue
+            
+    return f"सध्या Nifty Spot `{market_context['spot']}` चालू आहे. सपोर्ट `{market_context['support']}` आणि रेझिस्टन्स `{market_context['resistance']}` आहे."
 
 class HybridDataEngine:
     def __init__(self):
@@ -190,7 +201,7 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nमी Llama 3.3 70B AI द्वारे समर्थित आहे. तुम्ही मला ट्रेडिंग, मार्केट किंवा इतर काहीही मराठीत विचारू शकता!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nमी AI द्वारे समर्थित आहे. तुम्ही मला ट्रेडिंग, मार्केट किंवा इतर काहीही मराठीत विचारू शकता!", parse_mode="Markdown")
 
 async def main():
     global app_instance
@@ -220,4 +231,4 @@ def run_web():
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
     asyncio.run(main())
-    
+        
