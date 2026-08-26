@@ -6,20 +6,22 @@ from datetime import datetime, time, timedelta
 import pytz
 import requests
 import numpy as np
-import xml.etree.ElementTree as ET
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
+from groq import Groq
 
+# १. हाय-लेव्हल लॉगिंग
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("MahakaliSupremeAI")
 
+# २. कीज आणि AI कॉन्फिगरेशन
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
+GROQ_API_KEY = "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"
 
-# तुमची नवीन AQ. API Key इथे अचूक टाकली आहे
-GEMINI_API_KEY = "AQ.Ab8RN6JJhTz2m8zAut0XJ6LniHVoXzPR9sBq42auY2ShBTI3TA"
+groq_client = Groq(api_key=GROQ_API_KEY)
 
 IST = pytz.timezone('Asia/Kolkata')
 app_instance = None
@@ -33,43 +35,42 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# नवीन AQ. की साठी स्पेशल ऑथेंटिकेशन बायपास इंजिन
-def ask_gemini_ai(prompt_text):
-    # Gemini v1beta REST URL (Query Key पध्दत)
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
+# ३. सुपर-इंटेलिजंट Groq AI इंजिन (Llama 3.3 70B Versatile)
+def ask_groq_ai(user_prompt, market_context):
+    system_instruction = f"""
+    तू 'महाकाली AI ट्रेडिंग असिस्टंट' आहेस.
+    तू अत्यंत हुशार, अनुभवी प्रो-ट्रेडर आणि मित्रासारखा अस्सल मराठीत बोलतोस.
     
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {GEMINI_API_KEY}"
-    }
+    सध्याचा मार्केट संदर्भ:
+    - Nifty Spot भाव: {market_context['spot']}
+    - VWAP (Trend): {market_context['vwap']}
+    - Major Resistance: {market_context['resistance']}
+    - Major Support: {market_context['support']}
+    - PCR Ratio: {market_context['pcr']}
+    - India VIX: {market_context['vix']}
+    - सक्रिय ट्रेड: {market_context['active_trade']}
     
-    payload = {
-        "contents": [{
-            "parts": [{"text": prompt_text}]
-        }]
-    }
+    सूचना:
+    1. वापरकर्त्याच्या कोणत्याही प्रश्नाला मराठीत समर्पक, मानवी शैलीत आणि हुशारीने उत्तर दे.
+    2. जर ट्रेडिंगबद्दल विचारले तर या मार्केट लेव्हल्सचा संदर्भ घेऊन सल्ला दे.
+    3. जर सामान्य विषयांवर विचारले तरीही अत्यंत हुशार AI सारखे छान उत्तर दे.
+    """
     
     try:
-        # प्रयत्न १: Bearer Token सह
-        res = requests.post(url, headers=headers, json=payload, timeout=15)
-        if res.status_code == 200:
-            data = res.json()
-            return data['candidates'][0]['content']['parts'][0]['text']
-        
-        # प्रयत्न २: फक्त x-goog-api-key हेडर्स सह (AQ की साठी उत्तम पर्याय)
-        headers_alt = {
-            "Content-Type": "application/json",
-            "x-goog-api-key": GEMINI_API_KEY
-        }
-        res_alt = requests.post(url, headers=headers_alt, json=payload, timeout=15)
-        if res_alt.status_code == 200:
-            data = res_alt.json()
-            return data['candidates'][0]['content']['parts'][0]['text']
-            
-        return f"मार्केट चालू आहे, पण AI कडून प्रतिसाद मिळाला नाही. (Code: {res.status_code})"
+        completion = groq_client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[
+                {"role": "system", "content": system_instruction},
+                {"role": "user", "content": user_prompt}
+            ],
+            temperature=0.7,
+            max_tokens=800
+        )
+        return completion.choices[0].message.content
     except Exception as e:
-        return f"कनेक्शन एरर: {e}"
+        return f"AI प्रोसेसिंग एरर: {e}"
 
+# ४. मल्टि-सोर्स लाईव्ह डेटा इंजिन
 class HybridDataEngine:
     def __init__(self):
         self.headers = {'User-Agent': 'Mozilla/5.0'}
@@ -104,6 +105,7 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
+# ५. 98%+ Confluence Sniper Core
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
@@ -166,17 +168,24 @@ async def continuous_execution_loop():
 async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_query = update.message.text
     data = await asyncio.to_thread(data_engine.fetch_full_matrix)
-    prompt = f"""
-    तू 'महाकाली AI ट्रेडिंग असिस्टंट' आहेस.
-    सध्याचा NIFTY भाव: {data['spot']} | Resistance: {data['resistance']} | Support: {data['support']}
-    वापरकर्त्याचा प्रश्न: "{user_query}"
-    सूचना: अस्सल, सोप्या मराठीत प्रो-ट्रेडरसारखे उत्तर दे.
-    """
-    reply = await asyncio.to_thread(ask_gemini_ai, prompt)
+    active = MASTER_STATE["active_trade"]
+    active_txt = f"{active['contract']} ({active['bias']}) Entry: {active['entry']}" if active else "सध्या कोणताही सक्रिय ट्रेड नाही."
+    
+    market_context = {
+        "spot": data['spot'],
+        "vwap": data['vwap'],
+        "resistance": data['resistance'],
+        "support": data['support'],
+        "pcr": data['pcr'],
+        "vix": data['vix'],
+        "active_trade": active_txt
+    }
+    
+    reply = await asyncio.to_thread(ask_groq_ai, user_query, market_context)
     await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI 98% ULTRA-SNIPER ACTIVE*\nतुम्ही मला मार्केटबद्दल काहीही विचारू शकता!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nमी Llama 3.3 70B AI द्वारे समर्थित आहे. तुम्ही मला ट्रेडिंग, मार्केट किंवा इतर काहीही मराठीत विचारू शकता!", parse_mode="Markdown")
 
 async def main():
     global app_instance
@@ -197,7 +206,7 @@ async def main():
 
 web_app = Flask(__name__)
 @web_app.route('/')
-def health(): return "Engine Active 24/7!"
+def health(): return "Mahakali Groq-AI Active 24/7!"
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
