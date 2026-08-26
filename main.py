@@ -5,22 +5,25 @@ import logging
 from datetime import datetime, time, timedelta
 import pytz
 import requests
-import json
 import numpy as np
 import xml.etree.ElementTree as ET
+from google import genai
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
 
-# १. हाय-लेव्हल लॉगिंग कॉन्फिगरेशन
+# १. हाय-लेव्हल लॉगिंग
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("MahakaliSupremeAI")
 
-# २. कीज आणि कॉन्फिगरेशन
+# २. कीज आणि अधिकृत नवीन GenAI क्लायंट
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
-GEMINI_API_KEY = "AQ.Ab8RN6LISSt_wBHofIhNrMtC6L5RUwIO9m0WSRNIRtalDGbh2A"
+GEMINI_API_KEY = "AQ.Ab8RN6JJhTz2m8zAut0XJ6LniHVoXzPR9sBq42auY2ShBTI3TA"
+
+# नवीन Google GenAI Client
+client = genai.Client(api_key=GEMINI_API_KEY)
 
 IST = pytz.timezone('Asia/Kolkata')
 app_instance = None
@@ -35,45 +38,7 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# ४. नवीन AQ. Key सुसंगत Gemini AI इंजिन (Direct REST Engine)
-class GeminiDirectAI:
-    @staticmethod
-    def ask_ai(prompt_text):
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
-        
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {GEMINI_API_KEY}"
-        }
-        
-        payload = {
-            "contents": [{
-                "parts": [{"text": prompt_text}]
-            }]
-        }
-        
-        try:
-            # First attempt: Bearer Auth
-            res = requests.post(url, headers=headers, json=payload, timeout=12)
-            if res.status_code == 200:
-                data = res.json()
-                return data['candidates'][0]['content']['parts'][0]['text']
-            
-            # Second attempt: x-goog-api-key Header Auth
-            headers_fallback = {
-                "Content-Type": "application/json",
-                "x-goog-api-key": GEMINI_API_KEY
-            }
-            res_fb = requests.post(url, headers=headers_fallback, json=payload, timeout=12)
-            if res_fb.status_code == 200:
-                data = res_fb.json()
-                return data['candidates'][0]['content']['parts'][0]['text']
-                
-            return f"AI सर्व्हर प्रतिसाद त्रुटी: Code {res.status_code}"
-        except Exception as e:
-            return f"AI नेटवर्क त्रुटी: {e}"
-
-# ५. मोफत AI न्यूज सेन्टिमेंट गार्ड
+# ४. मोफत AI न्यूज सेन्टिमेंट गार्ड
 class NewsSentimentGuard:
     @staticmethod
     def get_news_sentiment():
@@ -97,7 +62,7 @@ class NewsSentimentGuard:
         except Exception:
             return "NEUTRAL_SAFE"
 
-# ६. मल्टि-सोर्स रिडंडंट डेटा इंजिन
+# ५. मल्टि-सोर्स लाईव्ह डेटा इंजिन
 class HybridDataEngine:
     def __init__(self):
         self.headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
@@ -156,7 +121,7 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
-# ७. 98%-99% Ultra-High Confluence Core
+# ६. 98%-99% Quantum Ultra-High Confluence Core
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
@@ -186,7 +151,6 @@ class QuantumDecisionCore:
         atr = round(spot * 0.0015, 2)
         atm_strike = round(spot / 50) * 50
 
-        # ९८%+ CALL सेटअप
         if (spot > vwap) and bank_bull and hw_bull and (pcr >= 1.25) and (spot >= res):
             return {
                 "setup": "💎 ULTRA-SNIPER A++ (98%+ WIN CALL)",
@@ -197,7 +161,6 @@ class QuantumDecisionCore:
                 "r_unit": atr, "units": 500
             }
 
-        # ९८%+ PUT सेटअप
         elif (spot < vwap) and (not bank_bull) and (not hw_bull) and (pcr <= 0.75) and (spot <= sup):
             return {
                 "setup": "🩸 ULTRA-SNIPER A++ (98%+ WIN PUT)",
@@ -210,7 +173,7 @@ class QuantumDecisionCore:
 
         return None
 
-# ८. सुरक्षित टेलिग्राम ब्रॉडकास्ट
+# ७. सुरक्षित टेलिग्राम ब्रॉडकास्ट
 async def broadcast(text):
     global app_instance
     if not app_instance: return
@@ -222,8 +185,7 @@ async def broadcast(text):
         except Exception as e:
             logger.error(f"Telegram Delivery Failed: {e}")
 
-# ९. ऑटोमॅटिक शेड्युल्ड टास्क
-
+# ८. शेड्युल्ड टास्क (Morning, Loop, EOD)
 async def morning_briefing():
     MASTER_STATE["daily_sl_count"] = 0
     MASTER_STATE["circuit_locked"] = False
@@ -255,21 +217,18 @@ async def continuous_execution_loop():
             r = t["r_unit"]
             is_call = "CALL" in t["bias"]
 
-            # Theta Guard (४० मिनिटे)
             if now_dt - t["entry_time"] > timedelta(minutes=40) and t["trail_stage"] == 0:
-                await broadcast(f"⏳ *THETA TIME-GUARD EXIT:* {t['contract']}\n४० मिनिटांत संस्थात्मक मोमेंटम न आल्याने ट्रेड कॉस्टवर बाहेर काढला.")
+                await broadcast(f"⏳ *THETA TIME-GUARD EXIT:* {t['contract']}\n४० मिनिटांत मोमेंटम न आल्याने ट्रेड कॉस्टवर बाहेर काढला.")
                 MASTER_STATE["active_trade"] = None
                 return
 
             pts_gain = (cur - t["entry"]) if is_call else (t["entry"] - cur)
             
-            # Step 1: 1.5R वर SL थेट Cost वर
             if pts_gain >= (1.5 * r) and t["trail_stage"] < 1:
                 t["sl"] = t["entry"]
                 t["trail_stage"] = 1
                 await broadcast(f"🛡️ *98% SHIELD (BREAK-EVEN):* {t['contract']}\nनफा १.५R वर पोहोचला. SL एन्ट्री प्राईस ({t['entry']}) वर सुरक्षित.")
 
-            # Step 2: 2.5R वर SL +1R नफ्यात लॉक
             elif pts_gain >= (2.5 * r) and t["trail_stage"] < 2:
                 t["sl"] = round(t["entry"] + (1.0 * r) if is_call else t["entry"] - (1.0 * r), 2)
                 t["trail_stage"] = 2
@@ -292,7 +251,6 @@ async def continuous_execution_loop():
                     await broadcast("🔒 *CIRCUIT BREAKER:* दैनंदिन २ SL मर्यादा पूर्ण. आजचे ट्रेड्स बंद.")
             return
 
-        # नवीन ट्रेड स्कॅन
         data = await asyncio.to_thread(data_engine.fetch_full_matrix)
         signal = QuantumDecisionCore.evaluate(data)
 
@@ -338,7 +296,25 @@ async def eod_closing_tasks():
     )
     await broadcast(rep)
 
-# १०. नैसर्गिक संभाषण AI (Gemini Direct REST Engine)
+# ९. अधिकृत नवीन GenAI कॉलिंग फंक्शन
+def generate_ai_response(prompt_text):
+    try:
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt_text
+        )
+        return response.text
+    except Exception as e:
+        # Fallback to standard generation
+        try:
+            res = client.models.generate_content(
+                model="gemini-1.5-flash",
+                contents=prompt_text
+            )
+            return res.text
+        except Exception as err:
+            return f"AI प्रोसेसिंग एरर: {err}"
+
 async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_query = update.message.text
     data = await asyncio.to_thread(data_engine.fetch_full_matrix)
@@ -359,17 +335,17 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     सूचना:
     1. वापरकर्त्याला अस्सल, सोप्या मराठीत उत्तर दे.
     2. तू एक अत्यंत हुशार प्रो-ट्रेडर आणि मित्रासारखा बोल.
-    3. मार्केट डेटा आणि संस्थात्मक लेव्हल्सचा संदर्भ देऊन विश्लेषण कर.
+    3. मार्केट डेटा आणि संस्थात्मक लेव्हल्सचा संदर्भ देऊन अचूक विश्लेषण कर.
     """
     
-    reply = await asyncio.to_thread(GeminiDirectAI.ask_ai, prompt)
+    reply = await asyncio.to_thread(generate_ai_response, prompt)
 
     try:
         await update.message.reply_text(reply)
     except Exception:
         await update.message.reply_text("क्षमस्व, उत्तर पाठवण्यात अडचण आली.")
 
-# ११. कमांड हँडलर्स
+# १०. कमांड हँडलर्स
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = (
         "🚀 *MAHAKALI 98% ULTRA-SNIPER ACTIVE*\n\n"
@@ -396,7 +372,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     await update.message.reply_text(status_msg, parse_mode="Markdown")
 
-# १२. मेन लूप आणि शेड्युलर
+# ११. मेन लूप
 async def main():
     global app_instance
     scheduler = AsyncIOScheduler(timezone=IST)
@@ -417,7 +393,7 @@ async def main():
         while True:
             await asyncio.sleep(1)
 
-# १३. Keep-Alive Flask Server
+# १२. Keep-Alive Flask Server
 web_app = Flask(__name__)
 
 @web_app.route('/')
@@ -431,4 +407,4 @@ def run_web():
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
     asyncio.run(main())
-                
+    
