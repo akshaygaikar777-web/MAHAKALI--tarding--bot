@@ -2,21 +2,22 @@ import os
 import threading
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, time, timedelta
 import pytz
 import requests
+import numpy as np
 import google.generativeai as genai
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram.error import TelegramError
 from flask import Flask
-# 1. Logging
+
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("MahakaliSupremeAI")
-# 2. Config Keys
+
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
-
-# तुमच्या स्क्रीनवरील API Key
 GEMINI_API_KEY = "AQ.Ab8RN6IvyQIKKFQekkfOzMb3DVXxxb5Jr_SQ4nhEKyUCc5xPA"
 
 genai.configure(api_key=GEMINI_API_KEY)
@@ -25,87 +26,157 @@ ai_model = genai.GenerativeModel("gemini-1.5-flash")
 IST = pytz.timezone('Asia/Kolkata')
 app_instance = None
 
-# 3. Live Data Engine
-class HybridDataEngine:
-    def __init__(self):
-        self.headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        }
+MASTER_STATE = {
+    "active_trade": None,
+    "daily_sl_count": 0,
+    "max_daily_sl": 2,
+    "circuit_locked": False,
+    "daily_history": []
+}
 
-    def fetch_live_nifty(self):
+# १. ऑटो-कँडलस्टिक आणि चार्ट डेटा इंजिन
+class AutoChartScanner:
+    def __init__(self):
+        self.headers = {'User-Agent': 'Mozilla/5.0'}
+
+    def fetch_live_candles(self):
+        """थेट ५ मिनिटांच्या लाइव्ह कँडल्स खेचणे"""
         try:
-            url = "https://www.google.com/finance/quote/NIFTY_50:INDEXNSE"
+            url = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d"
             res = requests.get(url, headers=self.headers, timeout=6)
             if res.status_code == 200:
-                text = res.text
-                if 'data-last-price="' in text:
-                    return float(text.split('data-last-price="')[1].split('"')[0].replace(',', ''))
-                elif 'class="YMlKec fxKbKc">' in text:
-                    return float(text.split('class="YMlKec fxKbKc">')[1].split('<')[0].replace('₹', '').replace(',', '').strip())
-        except Exception:
-            pass
-        return 24350.0
+                data = res.json()['chart']['result'][0]
+                quotes = data['indicators']['quote'][0]
+                closes = [round(c, 2) for c in quotes['close'] if c is not None]
+                highs = [round(h, 2) for h in quotes['high'] if h is not None]
+                lows = [round(l, 2) for l in quotes['low'] if l is not None]
+                
+                cur_price = closes[-1]
+                resistance = max(highs[-15:-1]) # मागील १५ कँडल्सचा High
+                support = min(lows[-15:-1])       # मागील १५ कँडल्सचा Low
+                vwap = round(float(np.mean(closes)), 2)
 
-data_engine = HybridDataEngine()
+                return {
+                    "spot": cur_price,
+                    "resistance": resistance,
+                    "support": support,
+                    "vwap": vwap,
+                    "history": closes
+                }
+        except Exception as e:
+            logger.warning(f"Chart Scanner Fallback: {e}")
+        
+        # फॉलबॅक
+        return {"spot": 24350.0, "resistance": 24380.0, "support": 24310.0, "vwap": 24340.0, "history": []}
 
-# 4. AI Chat Handler
+    def scan_for_breakout(self):
+        chart = self.fetch_live_candles()
+        spot = chart["spot"]
+        res = chart["resistance"]
+        sup = chart["support"]
+        vwap = chart["vwap"]
+        
+        # बुलिश ब्रेकआउट नियम: किंमत रेझिस्टन्स आणि VWAP च्या वर क्लोज झाली
+        if spot > res and spot > vwap:
+            target = round(spot + ((spot - sup) * 1.5), 2)
+            sl = round(res - 15.0, 2)
+            return {
+                "type": "🚀 BULLISH RESISTANCE BREAKOUT",
+                "contract": f"NIFTY {round(spot/50)*50} CE",
+                "entry": spot,
+                "resistance_broken": res,
+                "target": target,
+                "sl": sl,
+                "bias": "BUY CALL"
+            }
+
+        # बेअरिश ब्रेकडाऊन नियम: किंमत सपोर्ट आणि VWAP च्या खाली क्लोज झाली
+        elif spot < sup and spot < vwap:
+            target = round(spot - ((res - spot) * 1.5), 2)
+            sl = round(sup + 15.0, 2)
+            return {
+                "type": "🩸 BEARISH SUPPORT BREAKDOWN",
+                "contract": f"NIFTY {round(spot/50)*50} PE",
+                "entry": spot,
+                "support_broken": sup,
+                "target": target,
+                "sl": sl,
+                "bias": "BUY PUT"
+            }
+            
+        return None
+
+scanner = AutoChartScanner()
+
+async def broadcast(text):
+    global app_instance
+    if not app_instance: return
+    try:
+        await app_instance.bot.send_message(chat_id=CHAT_ID, text=text, parse_mode="Markdown")
+    except Exception:
+        pass
+
+# २. सतत ब्रेकआउट स्कॅनिंग लूप (दर ३ मिनिटांनी)
+async def auto_scan_execution():
+    now = datetime.now(IST).time()
+    if not (time(9, 30) <= now <= time(15, 15)):
+        return
+
+    signal = scanner.scan_for_breakout()
+    if signal and MASTER_STATE["active_trade"] is None:
+        MASTER_STATE["active_trade"] = signal
+        msg = (
+            f"⚡ *AUTO BREAKOUT DETECTED BY AI*\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• **सिग्नल प्रकार:** {signal['type']}\n"
+            f"• **स्ट्राइक:** `{signal['contract']}`\n"
+            f"• **एन्ट्री स्पॉट:** `{signal['entry']}`\n"
+            f"• **टार्गेट:** `{signal['target']}`\n"
+            f"• **स्टॉपलॉस:** `{signal['sl']}`\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"*(AI ने लाइव्ह चार्ट स्कॅन करून ब्रेकआउट शोधला आहे)*"
+        )
+        await broadcast(msg)
+
+# ३. संभाषण AI (Gemini)
 async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chart = scanner.fetch_live_candles()
     user_query = update.message.text
-    live_price = await asyncio.to_thread(data_engine.fetch_live_nifty)
-    now_time = datetime.now(IST).strftime('%I:%M %p')
-
+    
     prompt = f"""
-    तू 'महाकाली AI ट्रेडिंग असिस्टंट' आहेस. 
-    सध्याची वेळ: {now_time}
-    चालू NIFTY 50 चा लाईव्ह भाव: {live_price}
+    तू 'महाकाली AI असिस्टंट' आहेस.
+    चालू NIFTY भाव: {chart['spot']}
+    Live Support: {chart['support']} | Live Resistance: {chart['resistance']} | VWAP: {chart['vwap']}
     
     वापरकर्त्याचा प्रश्न: "{user_query}"
     
-    सूचना:
-    1. वापरकर्त्याला सोप्या, स्पष्ट मराठीत उत्तर दे.
-    2. तू एक अनुभवी प्रो-ट्रेडर आणि फायनान्शिअल AI असल्यासारखे स्पष्ट विश्लेषण कर.
-    3. चालू निफ्टी भाव ({live_price}) लक्षात घेऊन ट्रेंड समजावून सांग.
-    4. उत्तर मैत्रीपूर्ण आणि टोकदार ठेव.
+    स्पष्ट मराठीत आणि चार्ट लेव्हल्सचा संदर्भ देऊन उत्तर दे.
     """
-
     try:
-        response = await asyncio.to_thread(ai_model.generate_content, prompt)
-        reply_text = response.text
+        res = await asyncio.to_thread(ai_model.generate_content, prompt)
+        await update.message.reply_text(res.text)
     except Exception as e:
-        reply_text = f"क्षमस्व, AI रिस्पॉन्स मिळण्यात अडचण आली: {e}"
+        await update.message.reply_text(f"त्रुटी: {e}")
 
-    await update.message.reply_text(reply_text)
-
-# 5. Start Command
-async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = (
-        "🚀 *MAHAKALI AI TRADING BOT ACTIVE*\n\n"
-        "मी आता पूर्णपणे *स्मार्ट AI* झालो आहे!\n"
-        "तुम्ही मला मार्केटबद्दल किंवा इतर कोणताही प्रश्न थेट मराठीत विचारू शकता."
-    )
-    await update.message.reply_text(msg, parse_mode="Markdown")
-
-# 6. Main Runner
+# ४. ॲप इनिशिएलायझेशन
 async def main():
     global app_instance
+    scheduler = AsyncIOScheduler(timezone=IST)
+    scheduler.add_job(auto_scan_execution, 'cron', day_of_week='mon-fri', hour='9-15', minute='*/3')
+    scheduler.start()
+
     app_instance = ApplicationBuilder().token(BOT_TOKEN).build()
-    
-    app_instance.add_handler(CommandHandler("start", start_command))
     app_instance.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), ai_chat_handler))
 
-    logger.info("Mahakali AI Bot is running.")
     async with app_instance:
         await app_instance.start()
         await app_instance.updater.start_polling()
         while True:
             await asyncio.sleep(1)
 
-# 7. Keep-Alive Flask Server
 web_app = Flask(__name__)
-
 @web_app.route('/')
-def health():
-    return "Mahakali AI Conversational Engine is LIVE 24/7!"
+def health(): return "Mahakali Auto Breakout Scanner Active 24/7!"
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
