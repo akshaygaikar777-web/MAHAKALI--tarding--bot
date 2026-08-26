@@ -12,9 +12,11 @@ from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
 
+# १. हाय-लेव्हल लॉगिंग
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("MahakaliSupremeAI")
 
+# २. कीज आणि कॉन्फिगरेशन
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
 GROQ_API_KEY = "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"
@@ -31,41 +33,41 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# थेट Groq REST API (कोणतीही अडचण किंवा क्रॅश नाही)
+# ३. अचूक Groq REST API इंजिन (Llama 3.1 8B Instant)
 def ask_groq_ai(user_prompt, market_context):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Authorization": f"Bearer {GROQ_API_KEY.strip()}",
         "Content-Type": "application/json"
     }
     
     system_instruction = f"""
     तू 'महाकाली AI ट्रेडिंग असिस्टंट' आहेस.
-    तू अत्यंत हुशार, अनुभवी प्रो-ट्रेडर आणि मित्रासारखा अस्सल मराठीत बोलतोस.
+    तू एक अत्यंत हुशार, अनुभवी प्रो-ट्रेडर आणि मित्रासारखा अस्सल मराठीत बोलतोस.
     
     सध्याचा मार्केट संदर्भ:
     - Nifty Spot भाव: {market_context['spot']}
-    - VWAP (Trend): {market_context['vwap']}
+    - VWAP: {market_context['vwap']}
     - Major Resistance: {market_context['resistance']}
     - Major Support: {market_context['support']}
-    - PCR Ratio: {market_context['pcr']}
-    - India VIX: {market_context['vix']}
+    - PCR: {market_context['pcr']}
+    - VIX: {market_context['vix']}
     - सक्रिय ट्रेड: {market_context['active_trade']}
     
     सूचना:
-    1. वापरकर्त्याच्या कोणत्याही प्रश्नाला मराठीत समर्पक, मानवी शैलीत आणि हुशारीने उत्तर दे.
-    2. जर ट्रेडिंगबद्दल विचारले तर या मार्केट लेव्हल्सचा संदर्भ घेऊन सल्ला दे.
-    3. जर सामान्य विषयांवर विचारले तरीही अत्यंत हुशार AI सारखे सविस्तर उत्तर दे.
+    1. वापरकर्त्याच्या प्रश्नाला मराठीत मानवी, हुशार आणि स्पष्ट शैलीत उत्तर दे.
+    2. ट्रेडिंगबद्दल विचारल्यास या लेव्हल्सचा आधार घे.
+    3. इतर कोणत्याही विषयावर विचारल्यास सामान्य AI प्रमाणे उत्कृष्ट उत्तर दे.
     """
     
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": "llama-3.1-8b-instant",
         "messages": [
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": user_prompt}
         ],
-        "temperature": 0.7,
-        "max_tokens": 800
+        "temperature": 0.6,
+        "max_tokens": 600
     }
     
     try:
@@ -74,10 +76,11 @@ def ask_groq_ai(user_prompt, market_context):
             data = res.json()
             return data["choices"][0]["message"]["content"]
         else:
-            return f"AI सर्व्हर त्रुटी: {res.status_code}"
+            return f"AI सर्व्हर प्रतिसाद त्रुटी: Code {res.status_code} - {res.text}"
     except Exception as e:
-        return f"AI कनेक्शन त्रुटी: {e}"
+        return f"AI नेटवर्क त्रुटी: {e}"
 
+# ४. मल्टि-सोर्स डेटा इंजिन
 class HybridDataEngine:
     def __init__(self):
         self.headers = {'User-Agent': 'Mozilla/5.0'}
@@ -112,6 +115,7 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
+# ५. 98%+ Confluence Sniper Core
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
@@ -191,7 +195,7 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nमी Llama 3.3 70B AI द्वारे समर्थित आहे. तुम्ही मला ट्रेडिंग, मार्केट किंवा इतर काहीही मराठीत विचारू शकता!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nमी Llama 3.1 AI द्वारे समर्थित आहे. तुम्ही मला ट्रेडिंग, मार्केट किंवा इतर काहीही मराठीत विचारू शकता!", parse_mode="Markdown")
 
 async def main():
     global app_instance
@@ -221,4 +225,4 @@ def run_web():
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
     asyncio.run(main())
-        
+    
