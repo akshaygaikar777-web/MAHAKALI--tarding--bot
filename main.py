@@ -12,11 +12,9 @@ from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
 
-# १. हाय-लेव्हल लॉगिंग
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("MahakaliSupremeAI")
 
-# २. कीज आणि कॉन्फिगरेशन
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
 GROQ_API_KEY = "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"
@@ -33,7 +31,6 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# ३. अचूक Groq REST API इंजिन (Llama 3.1 8B Instant)
 def ask_groq_ai(user_prompt, market_context):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
@@ -61,7 +58,7 @@ def ask_groq_ai(user_prompt, market_context):
     """
     
     payload = {
-        "model": "llama-3.1-8b-instant",
+        "model": "llama-3.3-70b-versatile",
         "messages": [
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": user_prompt}
@@ -80,7 +77,6 @@ def ask_groq_ai(user_prompt, market_context):
     except Exception as e:
         return f"AI नेटवर्क त्रुटी: {e}"
 
-# ४. मल्टि-सोर्स डेटा इंजिन
 class HybridDataEngine:
     def __init__(self):
         self.headers = {'User-Agent': 'Mozilla/5.0'}
@@ -115,7 +111,6 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
-# ५. 98%+ Confluence Sniper Core
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
@@ -195,7 +190,7 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nमी Llama 3.1 AI द्वारे समर्थित आहे. तुम्ही मला ट्रेडिंग, मार्केट किंवा इतर काहीही मराठीत विचारू शकता!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nमी Llama 3.3 70B AI द्वारे समर्थित आहे. तुम्ही मला ट्रेडिंग, मार्केट किंवा इतर काहीही मराठीत विचारू शकता!", parse_mode="Markdown")
 
 async def main():
     global app_instance
