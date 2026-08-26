@@ -17,6 +17,8 @@ logger = logging.getLogger("MahakaliSupremeAI")
 
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
+
+# तुमची नवीन AQ. API Key इथे अचूक टाकली आहे
 GEMINI_API_KEY = "AQ.Ab8RN6JJhTz2m8zAut0XJ6LniHVoXzPR9sBq42auY2ShBTI3TA"
 
 IST = pytz.timezone('Asia/Kolkata')
@@ -31,29 +33,42 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# अतिशय सुरक्षित आणि खात्रीशीर REST API AI इंजिन
+# नवीन AQ. की साठी स्पेशल ऑथेंटिकेशन बायपास इंजिन
 def ask_gemini_ai(prompt_text):
+    # Gemini v1beta REST URL (Query Key पध्दत)
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
-    headers = {"Content-Type": "application/json"}
+    
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {GEMINI_API_KEY}"
+    }
+    
     payload = {
         "contents": [{
             "parts": [{"text": prompt_text}]
         }]
     }
+    
     try:
+        # प्रयत्न १: Bearer Token सह
         res = requests.post(url, headers=headers, json=payload, timeout=15)
         if res.status_code == 200:
             data = res.json()
             return data['candidates'][0]['content']['parts'][0]['text']
-        else:
-            return f"मार्केट AI सध्या व्यस्त आहे. (Code: {res.status_code})"
+        
+        # प्रयत्न २: फक्त x-goog-api-key हेडर्स सह (AQ की साठी उत्तम पर्याय)
+        headers_alt = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY
+        }
+        res_alt = requests.post(url, headers=headers_alt, json=payload, timeout=15)
+        if res_alt.status_code == 200:
+            data = res_alt.json()
+            return data['candidates'][0]['content']['parts'][0]['text']
+            
+        return f"मार्केट चालू आहे, पण AI कडून प्रतिसाद मिळाला नाही. (Code: {res.status_code})"
     except Exception as e:
         return f"कनेक्शन एरर: {e}"
-
-class NewsSentimentGuard:
-    @staticmethod
-    def get_news_sentiment():
-        return "NEUTRAL_SAFE"
 
 class HybridDataEngine:
     def __init__(self):
@@ -191,4 +206,4 @@ def run_web():
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
     asyncio.run(main())
-        
+    
