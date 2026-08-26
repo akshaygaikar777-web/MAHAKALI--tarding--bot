@@ -5,9 +5,9 @@ import logging
 from datetime import datetime, time, timedelta
 import pytz
 import requests
+import json
 import numpy as np
 import xml.etree.ElementTree as ET
-import google.generativeai as genai
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
@@ -20,13 +20,7 @@ logger = logging.getLogger("MahakaliSupremeAI")
 # २. कीज आणि कॉन्फिगरेशन
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
-
-# Google AI Key
 GEMINI_API_KEY = "AQ.Ab8RN6LISSt_wBHofIhNrMtC6L5RUwIO9m0WSRNIRtalDGbh2A"
-
-genai.configure(api_key=GEMINI_API_KEY)
-ai_model = genai.GenerativeModel("gemini-1.5-flash")
-
 
 IST = pytz.timezone('Asia/Kolkata')
 app_instance = None
@@ -41,7 +35,45 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# ४. मोफत AI न्यूज सेन्टिमेंट गार्ड
+# ४. नवीन AQ. Key सुसंगत Gemini AI इंजिन (Direct REST Engine)
+class GeminiDirectAI:
+    @staticmethod
+    def ask_ai(prompt_text):
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+        
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {GEMINI_API_KEY}"
+        }
+        
+        payload = {
+            "contents": [{
+                "parts": [{"text": prompt_text}]
+            }]
+        }
+        
+        try:
+            # First attempt: Bearer Auth
+            res = requests.post(url, headers=headers, json=payload, timeout=12)
+            if res.status_code == 200:
+                data = res.json()
+                return data['candidates'][0]['content']['parts'][0]['text']
+            
+            # Second attempt: x-goog-api-key Header Auth
+            headers_fallback = {
+                "Content-Type": "application/json",
+                "x-goog-api-key": GEMINI_API_KEY
+            }
+            res_fb = requests.post(url, headers=headers_fallback, json=payload, timeout=12)
+            if res_fb.status_code == 200:
+                data = res_fb.json()
+                return data['candidates'][0]['content']['parts'][0]['text']
+                
+            return f"AI सर्व्हर प्रतिसाद त्रुटी: Code {res.status_code}"
+        except Exception as e:
+            return f"AI नेटवर्क त्रुटी: {e}"
+
+# ५. मोफत AI न्यूज सेन्टिमेंट गार्ड
 class NewsSentimentGuard:
     @staticmethod
     def get_news_sentiment():
@@ -65,7 +97,7 @@ class NewsSentimentGuard:
         except Exception:
             return "NEUTRAL_SAFE"
 
-# ५. मल्टि-सोर्स रिडंडंट डेटा इंजिन
+# ६. मल्टि-सोर्स रिडंडंट डेटा इंजिन
 class HybridDataEngine:
     def __init__(self):
         self.headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
@@ -74,7 +106,6 @@ class HybridDataEngine:
         closes, highs, lows = [], [], []
         cur_price = None
 
-        # Source 1: Yahoo 5m Chart
         try:
             url = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d"
             res = requests.get(url, headers=self.headers, timeout=5)
@@ -88,7 +119,6 @@ class HybridDataEngine:
         except Exception:
             pass
 
-        # Source 2: Google Finance Realtime Scraping
         if not cur_price:
             try:
                 g_url = "https://www.google.com/finance/quote/NIFTY_50:INDEXNSE"
@@ -107,7 +137,6 @@ class HybridDataEngine:
         resistance = max(highs[-15:-1]) if len(highs) >= 15 else round(spot + 30.0, 2)
         support = min(lows[-15:-1]) if len(lows) >= 15 else round(spot - 30.0, 2)
 
-        # 98% Ultra-Sniper Probability Metrics
         simulated_pcr = round(1.05 + (0.22 * np.sin(datetime.now().minute)), 2)
         simulated_vix = round(13.0 + (0.4 * np.cos(datetime.now().minute)), 2)
 
@@ -127,12 +156,11 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
-# ६. 98%-99% Ultra-High Confluence Core
+# ७. 98%-99% Ultra-High Confluence Core
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
         now = datetime.now(IST).time()
-        # संस्थात्मक हाय-व्हॉल्यूम Kill Zones
         return (time(9, 45) <= now <= time(11, 30)) or (time(13, 30) <= now <= time(14, 45))
 
     @staticmethod
@@ -182,7 +210,7 @@ class QuantumDecisionCore:
 
         return None
 
-# ७. सुरक्षित टेलिग्राम ब्रॉडकास्ट (Error-Proof)
+# ८. सुरक्षित टेलिग्राम ब्रॉडकास्ट
 async def broadcast(text):
     global app_instance
     if not app_instance: return
@@ -194,7 +222,7 @@ async def broadcast(text):
         except Exception as e:
             logger.error(f"Telegram Delivery Failed: {e}")
 
-# ८. ऑटोमॅटिक शेड्युल्ड टास्क
+# ९. ऑटोमॅटिक शेड्युल्ड टास्क
 
 async def morning_briefing():
     MASTER_STATE["daily_sl_count"] = 0
@@ -229,7 +257,7 @@ async def continuous_execution_loop():
 
             # Theta Guard (४० मिनिटे)
             if now_dt - t["entry_time"] > timedelta(minutes=40) and t["trail_stage"] == 0:
-                await broadcast(f"⏳ *THETA TIME-GUARD EXIT:* {t['contract']}\n४० मिनिटांत संस्थात्मक मोमेंटम न आल्याने ट्रेड कॉस्टवर सुरक्षित बाहेर काढला.")
+                await broadcast(f"⏳ *THETA TIME-GUARD EXIT:* {t['contract']}\n४० मिनिटांत संस्थात्मक मोमेंटम न आल्याने ट्रेड कॉस्टवर बाहेर काढला.")
                 MASTER_STATE["active_trade"] = None
                 return
 
@@ -264,7 +292,7 @@ async def continuous_execution_loop():
                     await broadcast("🔒 *CIRCUIT BREAKER:* दैनंदिन २ SL मर्यादा पूर्ण. आजचे ट्रेड्स बंद.")
             return
 
-        # नवीन ९८%+ ट्रेड स्कॅन
+        # नवीन ट्रेड स्कॅन
         data = await asyncio.to_thread(data_engine.fetch_full_matrix)
         signal = QuantumDecisionCore.evaluate(data)
 
@@ -310,7 +338,7 @@ async def eod_closing_tasks():
     )
     await broadcast(rep)
 
-# ९. नैसर्गिक संभाषण AI (Gemini Brain)
+# १०. नैसर्गिक संभाषण AI (Gemini Direct REST Engine)
 async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_query = update.message.text
     data = await asyncio.to_thread(data_engine.fetch_full_matrix)
@@ -333,18 +361,15 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     2. तू एक अत्यंत हुशार प्रो-ट्रेडर आणि मित्रासारखा बोल.
     3. मार्केट डेटा आणि संस्थात्मक लेव्हल्सचा संदर्भ देऊन विश्लेषण कर.
     """
-    try:
-        response = await asyncio.to_thread(ai_model.generate_content, prompt)
-        reply = response.text
-    except Exception as e:
-        reply = f"क्षमस्व, AI एरर: {e}"
+    
+    reply = await asyncio.to_thread(GeminiDirectAI.ask_ai, prompt)
 
     try:
         await update.message.reply_text(reply)
     except Exception:
         await update.message.reply_text("क्षमस्व, उत्तर पाठवण्यात अडचण आली.")
 
-# १०. कमांड हँडलर्स
+# ११. कमांड हँडलर्स
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = (
         "🚀 *MAHAKALI 98% ULTRA-SNIPER ACTIVE*\n\n"
@@ -371,7 +396,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     await update.message.reply_text(status_msg, parse_mode="Markdown")
 
-# ११. मेन लूप आणि शेड्युलर
+# १२. मेन लूप आणि शेड्युलर
 async def main():
     global app_instance
     scheduler = AsyncIOScheduler(timezone=IST)
@@ -392,7 +417,7 @@ async def main():
         while True:
             await asyncio.sleep(1)
 
-# १२. Keep-Alive Flask Server
+# १३. Keep-Alive Flask Server
 web_app = Flask(__name__)
 
 @web_app.route('/')
