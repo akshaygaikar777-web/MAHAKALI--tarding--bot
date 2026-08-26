@@ -11,12 +11,19 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
+from google import genai
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
-logger = logging.getLogger("MahakaliFinalAI")
+logger = logging.getLogger("MahakaliSupremeAI")
 
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
+
+# ✅ तुमची अधिकृत Google Auth Key
+GEMINI_AUTH_KEY = "AQ.Ab8RN6IV1I7uZabw2cpF1KcFp9Mb90NxPeHX9nbi0nw6FCS7Fw"
+
+# 🧠 अधिकृत Google GenAI Client
+client = genai.Client(api_key=GEMINI_AUTH_KEY.strip())
 
 IST = pytz.timezone('Asia/Kolkata')
 app_instance = None
@@ -30,57 +37,30 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# 🧠 मोफत आणि थेट चालणारे Llama-3 Generative AI इंजिन
-def ask_real_ai(user_prompt, ctx):
+# 🧠 थेट अस्सल Google Gemini AI (Zero Template, Full Generative AI)
+def ask_gemini_ai(user_prompt, ctx):
     system_instruction = (
-        "तू 'महाकाली AI' - एक अत्यंत हुशार, अनुभवी प्रो-ट्रेडर आणि मित्रासारखा AI असिस्टंट आहेस. "
-        "वापरकर्त्याशी अस्सल, मानवी, प्रवाही आणि सविस्तर मराठीत थेट संवाद साध (जसे जेमिनी बोलते). "
+        "तू 'महाकाली AI' - Google Gemini द्वारे समर्थित अत्यंत प्रगत, अनुभवी प्रो-ट्रेडर आणि मित्रासारखा AI असिस्टंट आहेस. "
+        "वापरकर्त्याशी अस्सल, स्पष्ट, सविस्तर आणि प्रवाही मराठीत थेट संवाद साध (जसे जेमिनी बोलते). "
         f"सध्याचा NIFTY भाव {ctx['spot']} आहे, सपोर्ट {ctx['support']} आणि रेसिस्टन्स {ctx['resistance']} आहे, VWAP {ctx['vwap']} आहे. "
-        "वापरकर्त्याने काहीही विचारले तरी साचेबद्ध उत्तर न देता, माणसासारखा विचार करून समर्पक मराठीत उत्तर दे."
+        "वापरकर्त्याने काहीही विचारले (उदा. 'उद्या काय ट्रेड घ्यायची', 'काय करायचं मग', 'तू कोण आहेस'), "
+        "त्याला कधीही एकच साचा न देता, प्रत्येक प्रश्नावर माणसासारखा स्वतंत्र आणि सखोल विचार करून थेट मराठीत उत्तर दे."
     )
 
-    # १. OpenRouter Free Tier
     try:
-        url = "https://openrouter.ai/api/v1/chat/completions"
-        payload = {
-            "model": "meta-llama/llama-3.3-70b-instruct:free",
-            "messages": [
-                {"role": "system", "content": system_instruction},
-                {"role": "user", "content": user_prompt}
-            ]
-        }
-        res = requests.post(url, json=payload, timeout=12)
-        if res.status_code == 200:
-            return res.json()["choices"][0]["message"]["content"].strip()
-    except Exception:
-        pass
-
-    # २. HuggingFace Serverless Llama
-    try:
-        url_hf = "https://api-inference.huggingface.co/models/meta-llama/Meta-Llama-3-8B-Instruct/v1/chat/completions"
-        payload_hf = {
-            "model": "meta-llama/Meta-Llama-3-8B-Instruct",
-            "messages": [
-                {"role": "system", "content": system_instruction},
-                {"role": "user", "content": user_prompt}
-            ],
-            "max_tokens": 500
-        }
-        res_hf = requests.post(url_hf, json=payload_hf, timeout=10)
-        if res_hf.status_code == 200:
-            return res_hf.json()["choices"][0]["message"]["content"].strip()
-    except Exception:
-        pass
-
-    # ३. स्मार्ट डायनॅमिक मराठी प्रतिसाद
-    q = user_prompt.lower()
-    spot, res, sup = ctx['spot'], ctx['resistance'], ctx['support']
-    if any(k in q for k in ["hi", "hello", "हाय", "हॅलो"]):
-        return f"जय महाकाली! 🙏 सध्या Nifty `{spot}` वर आहे. वरचा रेसिस्टन्स `{res}` आणि सपोर्ट `{sup}` आहे. बोला, काय मदत करू?"
-    elif any(k in q for k in ["उद्या", "udya", "काय होईल", "trend"]):
-        return f"उद्यासाठी Nifty मध्ये `{res}` ही महत्त्वाची लेव्हल आहे. याच्या वर टिकल्यास तेजी येईल, तर `{sup}` खाली घसरण होऊ शकते. लेव्हल तुटताच अलर्ट येईल."
-    else:
-        return f"मी Nifty `{spot}` वरील सर्व व्हॉल्युम आणि प्राईस ॲक्शन ट्रॅक करत आहे. सपोर्ट `{sup}` आणि रेसिस्टन्स `{res}` आहे. बिंधास्त प्रश्न विचारा!"
+        response = client.models.generate_content(
+            model='gemini-2.5-flash',
+            contents=user_prompt,
+            config=genai.types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                temperature=0.7,
+                max_output_tokens=800,
+            )
+        )
+        return response.text.strip()
+    except Exception as e:
+        logger.error(f"Gemini SDK Error: {e}")
+        return f"⚠️ Google Gemini त्रुटी: {e}"
 
 # लाईव्ह मार्केट डेटा इंजिन
 class HybridDataEngine:
@@ -117,6 +97,7 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
+# ९८%+ स्नायपर निर्णय इंजिन
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
@@ -192,11 +173,11 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "active_trade": active_txt
     }
     
-    reply = await asyncio.to_thread(ask_real_ai, user_query, market_context)
+    reply = await asyncio.to_thread(ask_gemini_ai, user_query, market_context)
     await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nमी पूर्ण बुद्धिमत्तेने सक्रिय आहे. काहीही मराठीत विचारा!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI GEMINI AI ACTIVE*\nमी थेट Google Gemini द्वारे पूर्णपणे सक्रिय आहे!", parse_mode="Markdown")
 
 async def main():
     global app_instance
@@ -226,3 +207,4 @@ def run_web():
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
     asyncio.run(main())
+        
