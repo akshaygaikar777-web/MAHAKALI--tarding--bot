@@ -12,13 +12,14 @@ from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
 
-# १. लॉगिंग
+# १. लॉगिंग सेटअप
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
-logger = logging.getLogger("MahakaliDirectAI")
+logger = logging.getLogger("MahakaliFinalAI")
 
-# २. कॉन्फिगरेशन
+# २. टोकन्स आणि क्रेडेंशियल्स
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
+GEMINI_AUTH_KEY = "AQ.Ab8RN6IV1I7uZabw2cpF1KcFp9Mb90NxPeHX9nbi0nw6FCS7Fw"
 
 IST = pytz.timezone('Asia/Kolkata')
 app_instance = None
@@ -32,41 +33,58 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# 🧠 मोफत थेट ChatGPT (OpenAI) AI इंजिन (कोणतीही Key न लागणारे)
-def ask_chatgpt_direct(user_prompt, ctx):
-    system_prompt = (
-        "तू 'महाकाली AI' - एक अत्यंत हुशार प्रो-ट्रेडर आणि मित्रासारखा AI असिस्टंट आहेस. "
-        "वापरकर्त्याशी अस्सल, मानवी, प्रवाही आणि सविस्तर मराठीत थेट संवाद साध (जसे जेमिनी किंवा चॅटजीपीटी बोलते). "
-        f"सध्याचा NIFTY भाव {ctx['spot']} आहे, सपोर्ट {ctx['support']} आणि रेसिस्टन्स {ctx['resistance']} आहे. "
-        "वापरकर्त्याने काहीही विचारले तरी साचेबद्ध उत्तर न देता, माणसासारखा विचार करून समर्पक मराठीत उत्तर दे."
+# 🧠 थेट Google Gemini अधिकृत इंजिन (Zero Fallback, Pure Generative AI)
+def ask_gemini_direct(user_prompt, ctx):
+    system_instruction = (
+        "तू 'महाकाली AI' - Google Gemini द्वारे समर्थित एक अत्यंत प्रगत, हुशार, अनुभवी प्रो-ट्रेडर आणि मित्रासारखा AI असिस्टंट आहेस. "
+        "वापरकर्त्याशी अस्सल, मानवी, प्रवाही आणि सविस्तर मराठीत थेट संवाद साध (जसे जेमिनी बोलते). "
+        f"सध्याचा NIFTY Spot भाव {ctx['spot']} आहे, सपोर्ट {ctx['support']} आणि रेसिस्टन्स {ctx['resistance']} आहे, VWAP {ctx['vwap']} आहे. "
+        "वापरकर्त्याने काहीही विचारले (अनौपचारिक गप्पा, 'तू कसा आहेस', 'उद्या काय करू' किंवा ट्रेडिंगचे प्रश्न), "
+        "त्याला कधीही साचेबद्ध उत्तर न देता, माणसासारखा सखोल विचार करून समर्पक मराठीत उत्तर दे."
     )
 
-    url = "https://text.pollinations.ai/openai"
-    payload = {
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt}
-        ],
-        "model": "openai",
-        "jsonMode": False
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": GEMINI_AUTH_KEY.strip(),
+        "Authorization": f"Bearer {GEMINI_AUTH_KEY.strip()}"
     }
 
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": f"{system_instruction}\n\nवापरकर्त्याचा प्रश्न: {user_prompt}"}
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.7,
+            "maxOutputTokens": 800
+        }
+    }
+
+    # प्राथमिक: Header Bearer/x-goog-api-key ऑथेंटिकेशन
     try:
-        res = requests.post(url, json=payload, timeout=12)
-        if res.status_code == 200 and res.text.strip():
-            return res.text.strip()
+        res = requests.post(url, headers=headers, json=payload, timeout=15)
+        if res.status_code == 200:
+            data = res.json()
+            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
     except Exception:
         pass
 
-    # बॅकअप जलद रिस्पॉन्स
+    # पर्यायी: URL पॅरामिटर कॉलिंग
     try:
-        r = requests.get(f"https://text.pollinations.ai/{requests.utils.quote(user_prompt)}?system={requests.utils.quote(system_prompt)}", timeout=10)
-        if r.status_code == 200 and r.text.strip():
-            return r.text.strip()
-    except Exception:
-        pass
-
-    return f"होय भाऊ! Nifty सध्या `{ctx['spot']}` वर चालू आहे. सपोर्ट `{ctx['support']}` आणि रेसिस्टन्स `{ctx['resistance']}` आहे. मला तुमचा प्रश्न सविस्तर विचारा!"
+        url_param = f"{url}?key={GEMINI_AUTH_KEY.strip()}"
+        res2 = requests.post(url_param, json=payload, timeout=15)
+        if res2.status_code == 200:
+            data2 = res2.json()
+            return data2["candidates"][0]["content"]["parts"][0]["text"].strip()
+        else:
+            return f"⚠️ Gemini सर्व्हर रिस्पॉन्स ({res2.status_code}): {res2.text}"
+    except Exception as e:
+        return f"⚠️ नेटवर्क त्रुटी: {e}"
 
 # ३. लाईव्ह मार्केट डेटा इंजिन
 class HybridDataEngine:
@@ -179,11 +197,11 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "active_trade": active_txt
     }
     
-    reply = await asyncio.to_thread(ask_chatgpt_direct, user_query, market_context)
+    reply = await asyncio.to_thread(ask_gemini_direct, user_query, market_context)
     await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI AI ACTIVE*\nमी पूर्णपणे सक्रिय आहे. काहीही मराठीत विचारा!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI SUPREME AI ACTIVE*\nमी थेट Google Gemini 2.5 Flash द्वारे सक्रिय आहे. कोणताही प्रश्न मराठीत विचारा!", parse_mode="Markdown")
 
 async def main():
     global app_instance
@@ -204,7 +222,7 @@ async def main():
 
 web_app = Flask(__name__)
 @web_app.route('/')
-def health(): return "Mahakali 100% Active 24/7!"
+def health(): return "Mahakali 100% Gemini Active 24/7!"
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
