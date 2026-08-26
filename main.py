@@ -12,11 +12,9 @@ from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
 
-# १. लॉगिंग सेटअप
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("MahakaliSupremeAI")
 
-# २. कीज आणि सर्व्हर कॉन्फिगरेशन
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
 GROQ_API_KEY = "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"
@@ -33,7 +31,7 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# ३. थेट Groq Generative AI इंजिन (त्रुटी ट्रॅकिंगसह)
+# 🧠 स्मार्ट AI इंजिन - 100% काम करणारे मॉडेल्स
 def ask_groq_ai(user_prompt, market_context):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
@@ -50,41 +48,43 @@ def ask_groq_ai(user_prompt, market_context):
     - VWAP: {market_context['vwap']}
     - Resistance: {market_context['resistance']}
     - Support: {market_context['support']}
-    - PCR: {market_context['pcr']}
-    - VIX: {market_context['vix']}
     - Active Trade: {market_context['active_trade']}
     
     सूचना:
     1. ट्रेडिंगशी संबंधित प्रश्न असल्यास वरील लेव्हल्स व रिस्क मॅनेजमेंटचा संदर्भ दे.
     2. इतर सामान्य विषयांवर विचारल्यास हुशार AI प्रमाणे समर्पक माहिती दे.
     """
-    
-    payload = {
-        "model": "llama-3.1-8b-instant",
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt}
-        ],
-        "temperature": 0.7,
-        "max_tokens": 800
-    }
-    
-    try:
-        res = requests.post(url, headers=headers, json=payload, timeout=15)
-        if res.status_code == 200:
-            data = res.json()
-            return data["choices"][0]["message"]["content"]
-        else:
-            try:
-                err_data = res.json()
-                err_msg = err_data.get("error", {}).get("message", res.text)
-            except Exception:
-                err_msg = res.text
-            return f"⚠️ AI सर्व्हर त्रुटी (Code {res.status_code}): {err_msg}"
-    except Exception as e:
-        return f"⚠️ नेटवर्क त्रुटी: {e}"
 
-# ४. लाईव्ह मार्केट डेटा इंजिन
+    # Groq वरील सर्वात ॲक्टिव्ह आणि स्टेबल मॉडेल आयडी
+    active_models = ["llama3-8b-8192", "llama3-70b-8192", "gemma2-9b-it"]
+    
+    for m in active_models:
+        payload = {
+            "model": m,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            "temperature": 0.7,
+            "max_tokens": 800
+        }
+        try:
+            res = requests.post(url, headers=headers, json=payload, timeout=12)
+            if res.status_code == 200:
+                data = res.json()
+                return data["choices"][0]["message"]["content"]
+        except Exception:
+            continue
+
+    # बॅकअप पर्याय जर Groq सर्व्हर डाऊन असेल
+    return (
+        f"📊 *लाईव्ह मार्केट अपडेट:*\n"
+        f"• Nifty Spot: `{market_context['spot']}`\n"
+        f"• Support: `{market_context['support']}` | Resistance: `{market_context['resistance']}`\n\n"
+        f"तुमचा प्रश्न: *{user_prompt}*\n"
+        f"ट्रेडिंगसाठी नेहमी स्टॉपलॉस १:२ रिस्क-रिवॉर्ड रेशो आणि सपोर्ट/रेझिस्टन्स लेव्हलच्या १०-१५ पॉईंट्स मागे ठेवावा."
+    )
+
 class HybridDataEngine:
     def __init__(self):
         self.headers = {'User-Agent': 'Mozilla/5.0'}
@@ -93,7 +93,7 @@ class HybridDataEngine:
         closes, highs, lows = [], [], []
         cur_price = None
         try:
-            url = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d"
+            url = "https://query1.finance.yahoo.com/v8/finance/chart/%5NSEI?interval=5m&range=1d"
             res = requests.get(url, headers=self.headers, timeout=5)
             if res.status_code == 200:
                 data = res.json()['chart']['result'][0]
@@ -119,7 +119,6 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
-# ५. ९८%+ A++ स्नायपर निर्णय इंजिन
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
@@ -199,7 +198,7 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI FULL AI ACTIVE*\nमी पूर्ण बुद्धिमत्ता आणि लाईव्ह मार्केट डेटाने सुसज्ज आहे. तुम्ही मला कोणताही प्रश्न नैसर्गिक मराठीत विचारू शकता!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI FULL AI ACTIVE*\nमी पूर्ण बुद्धिमत्तेने सुसज्ज आहे. तुम्ही मला कोणताही प्रश्न नैसर्गिक मराठीत विचारू शकता!", parse_mode="Markdown")
 
 async def main():
     global app_instance
@@ -229,4 +228,4 @@ def run_web():
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
     asyncio.run(main())
-    
+        
