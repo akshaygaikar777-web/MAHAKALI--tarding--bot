@@ -11,18 +11,14 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
-from openai import OpenAI
 
 # १. लॉगिंग
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
-logger = logging.getLogger("MahakaliChatGptAI")
+logger = logging.getLogger("MahakaliDirectAI")
 
-# २. कीज आणि कॉन्फिगरेशन
+# २. कॉन्फिगरेशन
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
-OPENAI_API_KEY = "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"
-
-client = OpenAI(api_key=OPENAI_API_KEY.strip())
 
 IST = pytz.timezone('Asia/Kolkata')
 app_instance = None
@@ -36,40 +32,41 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# 🧠 थेट ChatGPT (GPT-4o Mini) AI इंजिन
-def ask_chatgpt_ai(user_prompt, ctx):
-    system_prompt = f"""
-    तू 'महाकाली AI' - OpenAI ChatGPT द्वारे समर्थित एक अत्यंत प्रगत, हुशार, अनुभवी प्रो-ट्रेडर आणि मार्गदर्शक AI असिस्टंट आहेस.
-    वापरकर्त्याशी अस्सल, मानवी, प्रवाही आणि सविस्तर मराठीत थेट संवाद साध (जसे चॅटजीपीटी बोलते).
-    
-    सध्याचा लाईव्ह मार्केट संदर्भ:
-    - NIFTY Spot भाव: {ctx['spot']}
-    - VWAP लेव्हल: {ctx['vwap']}
-    - मुख्य रेसिस्टन्स: {ctx['resistance']}
-    - मुख्य सपोर्ट: {ctx['support']}
-    - PCR रेशो: {ctx['pcr']}
-    - सक्रिय ट्रेड: {ctx['active_trade']}
-    
-    सूचना:
-    1. वापरकर्ता कसाही बोलेल (सामान्य गप्पा किंवा ट्रेडिंग), त्याला माणसासारखा समजून मराठीत समर्पक उत्तर दे.
-    2. ट्रेडिंगच्या प्रश्नांवर वरील लाईव्ह डेटाचा संदर्भ घेऊन स्पष्ट विश्लेषण कर.
-    3. कधीही ठरविक साचेबद्ध उत्तर देऊ नकोस.
-    """
+# 🧠 मोफत थेट ChatGPT (OpenAI) AI इंजिन (कोणतीही Key न लागणारे)
+def ask_chatgpt_direct(user_prompt, ctx):
+    system_prompt = (
+        "तू 'महाकाली AI' - एक अत्यंत हुशार प्रो-ट्रेडर आणि मित्रासारखा AI असिस्टंट आहेस. "
+        "वापरकर्त्याशी अस्सल, मानवी, प्रवाही आणि सविस्तर मराठीत थेट संवाद साध (जसे जेमिनी किंवा चॅटजीपीटी बोलते). "
+        f"सध्याचा NIFTY भाव {ctx['spot']} आहे, सपोर्ट {ctx['support']} आणि रेसिस्टन्स {ctx['resistance']} आहे. "
+        "वापरकर्त्याने काहीही विचारले तरी साचेबद्ध उत्तर न देता, माणसासारखा विचार करून समर्पक मराठीत उत्तर दे."
+    )
+
+    url = "https://text.pollinations.ai/openai"
+    payload = {
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt}
+        ],
+        "model": "openai",
+        "jsonMode": False
+    }
 
     try:
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            temperature=0.7,
-            max_tokens=600
-        )
-        return response.choices[0].message.content
-    except Exception as e:
-        logger.error(f"OpenAI Error: {e}")
-        return f"⚠️ ChatGPT AI त्रुटी: {e}"
+        res = requests.post(url, json=payload, timeout=12)
+        if res.status_code == 200 and res.text.strip():
+            return res.text.strip()
+    except Exception:
+        pass
+
+    # बॅकअप जलद रिस्पॉन्स
+    try:
+        r = requests.get(f"https://text.pollinations.ai/{requests.utils.quote(user_prompt)}?system={requests.utils.quote(system_prompt)}", timeout=10)
+        if r.status_code == 200 and r.text.strip():
+            return r.text.strip()
+    except Exception:
+        pass
+
+    return f"होय भाऊ! Nifty सध्या `{ctx['spot']}` वर चालू आहे. सपोर्ट `{ctx['support']}` आणि रेसिस्टन्स `{ctx['resistance']}` आहे. मला तुमचा प्रश्न सविस्तर विचारा!"
 
 # ३. लाईव्ह मार्केट डेटा इंजिन
 class HybridDataEngine:
@@ -182,11 +179,11 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "active_trade": active_txt
     }
     
-    reply = await asyncio.to_thread(ask_chatgpt_ai, user_query, market_context)
+    reply = await asyncio.to_thread(ask_chatgpt_direct, user_query, market_context)
     await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI CHATGPT AI ACTIVE*\nमी थेट OpenAI ChatGPT द्वारे समर्थित आहे. कोणताही प्रश्न नैसर्गिक मराठीत विचारा!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI AI ACTIVE*\nमी पूर्णपणे सक्रिय आहे. काहीही मराठीत विचारा!", parse_mode="Markdown")
 
 async def main():
     global app_instance
@@ -207,7 +204,7 @@ async def main():
 
 web_app = Flask(__name__)
 @web_app.route('/')
-def health(): return "Mahakali 100% ChatGPT AI Active 24/7!"
+def health(): return "Mahakali 100% Active 24/7!"
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
@@ -216,4 +213,4 @@ def run_web():
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
     asyncio.run(main())
-        
+    
