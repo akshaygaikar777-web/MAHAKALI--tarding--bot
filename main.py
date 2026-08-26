@@ -5,23 +5,19 @@ import logging
 from datetime import datetime, time, timedelta
 import pytz
 import requests
+import json
 import numpy as np
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
-from groq import Groq
 
-# १. हाय-लेव्हल लॉगिंग
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("MahakaliSupremeAI")
 
-# २. कीज आणि AI कॉन्फिगरेशन
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
 GROQ_API_KEY = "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"
-
-groq_client = Groq(api_key=GROQ_API_KEY)
 
 IST = pytz.timezone('Asia/Kolkata')
 app_instance = None
@@ -35,8 +31,14 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# ३. सुपर-इंटेलिजंट Groq AI इंजिन (Llama 3.3 70B Versatile)
+# थेट Groq REST API (कोणतीही अडचण किंवा क्रॅश नाही)
 def ask_groq_ai(user_prompt, market_context):
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json"
+    }
+    
     system_instruction = f"""
     तू 'महाकाली AI ट्रेडिंग असिस्टंट' आहेस.
     तू अत्यंत हुशार, अनुभवी प्रो-ट्रेडर आणि मित्रासारखा अस्सल मराठीत बोलतोस.
@@ -53,24 +55,29 @@ def ask_groq_ai(user_prompt, market_context):
     सूचना:
     1. वापरकर्त्याच्या कोणत्याही प्रश्नाला मराठीत समर्पक, मानवी शैलीत आणि हुशारीने उत्तर दे.
     2. जर ट्रेडिंगबद्दल विचारले तर या मार्केट लेव्हल्सचा संदर्भ घेऊन सल्ला दे.
-    3. जर सामान्य विषयांवर विचारले तरीही अत्यंत हुशार AI सारखे छान उत्तर दे.
+    3. जर सामान्य विषयांवर विचारले तरीही अत्यंत हुशार AI सारखे सविस्तर उत्तर दे.
     """
     
+    payload = {
+        "model": "llama-3.3-70b-versatile",
+        "messages": [
+            {"role": "system", "content": system_instruction},
+            {"role": "user", "content": user_prompt}
+        ],
+        "temperature": 0.7,
+        "max_tokens": 800
+    }
+    
     try:
-        completion = groq_client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[
-                {"role": "system", "content": system_instruction},
-                {"role": "user", "content": user_prompt}
-            ],
-            temperature=0.7,
-            max_tokens=800
-        )
-        return completion.choices[0].message.content
+        res = requests.post(url, headers=headers, json=payload, timeout=15)
+        if res.status_code == 200:
+            data = res.json()
+            return data["choices"][0]["message"]["content"]
+        else:
+            return f"AI सर्व्हर त्रुटी: {res.status_code}"
     except Exception as e:
-        return f"AI प्रोसेसिंग एरर: {e}"
+        return f"AI कनेक्शन त्रुटी: {e}"
 
-# ४. मल्टि-सोर्स लाईव्ह डेटा इंजिन
 class HybridDataEngine:
     def __init__(self):
         self.headers = {'User-Agent': 'Mozilla/5.0'}
@@ -105,7 +112,6 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
-# ५. 98%+ Confluence Sniper Core
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
@@ -215,4 +221,4 @@ def run_web():
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
     asyncio.run(main())
-    
+        
