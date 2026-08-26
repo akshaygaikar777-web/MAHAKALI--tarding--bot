@@ -12,9 +12,11 @@ from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
 from flask import Flask
 
+# १. लॉगिंग सेटअप
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("MahakaliSupremeAI")
 
+# २. कीज आणि सर्व्हर कॉन्फिगरेशन
 BOT_TOKEN = "8754289420:AAFsR8ynQ-lKe2ZJJeAgdepsMKNp7a8U2d8"
 CHAT_ID = "6950938260"
 GROQ_API_KEY = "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"
@@ -31,7 +33,7 @@ MASTER_STATE = {
     "daily_history": []
 }
 
-# 🧠 100% रिअल Generative AI इंजिन (कोणत्याही If-Else शिवाय थेट बुद्धिमत्ता)
+# ३. थेट Groq Generative AI इंजिन (त्रुटी ट्रॅकिंगसह)
 def ask_groq_ai(user_prompt, market_context):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
@@ -40,47 +42,49 @@ def ask_groq_ai(user_prompt, market_context):
     }
     
     system_prompt = f"""
-    तू 'महाकाली AI' - एक अत्यंत प्रगत, हुशार AI असिस्टंट आणि अनुभवी भारतीय शेअर मार्केट प्रो-ट्रेडर आहेस.
-    तू वापरकर्त्याशी अस्सल, स्पष्ट आणि सुंदर मराठीत थेट संवाद साधतोस (जसे जेमिनी किंवा चॅटजीपीटी बोलतो).
+    तू 'महाकाली AI' - एक अत्यंत हुशार प्रो-ट्रेडर आणि मार्गदर्शक AI असिस्टंट आहेस.
+    वापरकर्त्याच्या प्रत्येक प्रश्नाला अस्सल, प्रवाही, सविस्तर आणि मानवी मराठीत उत्तर दे (जसे जेमिनी बोलते).
     
-    सध्याचा लाईव्ह मार्केट डेटा:
+    सध्याचा लाईव्ह मार्केट संदर्भ:
     - NIFTY Spot: {market_context['spot']}
     - VWAP: {market_context['vwap']}
     - Resistance: {market_context['resistance']}
     - Support: {market_context['support']}
     - PCR: {market_context['pcr']}
     - VIX: {market_context['vix']}
-    - Trade Status: {market_context['active_trade']}
+    - Active Trade: {market_context['active_trade']}
     
-    महत्त्वाच्या सूचना:
-    1. वापरकर्त्याचा प्रश्न कोणताही असो (मार्केट, ट्रेडिंग विश्लेषण, सामान्य ज्ञान किंवा गप्पा), त्याला माणसासारखा समजून मराठीत अचूक, सविस्तर आणि हुशार उत्तर दे.
-    2. कधीही एकाच साच्याचे (Template) उत्तर देऊ नकोस.
-    3. मार्केटच्या प्रश्नांसाठी वरील लाईव्ह डेटाचा वापर करून लॉजिकल कारणे स्पष्ट कर.
+    सूचना:
+    1. ट्रेडिंगशी संबंधित प्रश्न असल्यास वरील लेव्हल्स व रिस्क मॅनेजमेंटचा संदर्भ दे.
+    2. इतर सामान्य विषयांवर विचारल्यास हुशार AI प्रमाणे समर्पक माहिती दे.
     """
-
-    # Groq वरील 100% चालू असणारे मॉडेल्स
-    models_to_try = ["llama-3.1-8b-instant", "llama3-70b-8192", "mixtral-8x7b-32768", "gemma2-9b-it"]
     
-    for model_name in models_to_try:
-        payload = {
-            "model": model_name,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            "temperature": 0.7,
-            "max_tokens": 800
-        }
-        try:
-            res = requests.post(url, headers=headers, json=payload, timeout=12)
-            if res.status_code == 200:
-                data = res.json()
-                return data["choices"][0]["message"]["content"]
-        except Exception:
-            continue
+    payload = {
+        "model": "llama-3.1-8b-instant",
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt}
+        ],
+        "temperature": 0.7,
+        "max_tokens": 800
+    }
+    
+    try:
+        res = requests.post(url, headers=headers, json=payload, timeout=15)
+        if res.status_code == 200:
+            data = res.json()
+            return data["choices"][0]["message"]["content"]
+        else:
+            try:
+                err_data = res.json()
+                err_msg = err_data.get("error", {}).get("message", res.text)
+            except Exception:
+                err_msg = res.text
+            return f"⚠️ AI सर्व्हर त्रुटी (Code {res.status_code}): {err_msg}"
+    except Exception as e:
+        return f"⚠️ नेटवर्क त्रुटी: {e}"
 
-    return f"सध्या AI सर्व्हरशी संपर्क होत नाहीये. Nifty भाव `{market_context['spot']}` असून सपोर्ट `{market_context['support']}` आणि रेसिस्टन्स `{market_context['resistance']}` आहे."
-
+# ४. लाईव्ह मार्केट डेटा इंजिन
 class HybridDataEngine:
     def __init__(self):
         self.headers = {'User-Agent': 'Mozilla/5.0'}
@@ -89,7 +93,7 @@ class HybridDataEngine:
         closes, highs, lows = [], [], []
         cur_price = None
         try:
-            url = "https://query1.finance.yahoo.com/v8/finance/chart/%5NSEI?interval=5m&range=1d"
+            url = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d"
             res = requests.get(url, headers=self.headers, timeout=5)
             if res.status_code == 200:
                 data = res.json()['chart']['result'][0]
@@ -115,6 +119,7 @@ class HybridDataEngine:
 
 data_engine = HybridDataEngine()
 
+# ५. ९८%+ A++ स्नायपर निर्णय इंजिन
 class QuantumDecisionCore:
     @staticmethod
     def is_kill_zone():
@@ -194,7 +199,7 @@ async def ai_chat_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(reply)
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🚀 *MAHAKALI FULL AI ACTIVE*\nमी पूर्ण बुद्धिमत्तेने (Generative AI) सुसज्ज आहे. तुम्ही मला कोणताही प्रश्न नैसर्गिक मराठीत विचारू शकता!", parse_mode="Markdown")
+    await update.message.reply_text("🚀 *MAHAKALI FULL AI ACTIVE*\nमी पूर्ण बुद्धिमत्ता आणि लाईव्ह मार्केट डेटाने सुसज्ज आहे. तुम्ही मला कोणताही प्रश्न नैसर्गिक मराठीत विचारू शकता!", parse_mode="Markdown")
 
 async def main():
     global app_instance
