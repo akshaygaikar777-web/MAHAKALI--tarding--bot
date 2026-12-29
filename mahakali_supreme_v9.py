@@ -156,7 +156,7 @@ def atr(highs, lows, closes, period=14):
 class Feed:
     headers = {'User-Agent': 'Mozilla/5.0 MahakaliSupremeV9'}
 
-    def get(self, symbol, interval='5m', range_='5d'):
+    def get(self, symbol, interval='5m', range_='5d'): 
         try:
             url = f'https://query1.finance.yahoo.com/v8/finance/chart/{requests.utils.quote(symbol)}?interval={interval}&range={range_}'
             response = requests.get(url, headers=self.headers, timeout=12)
@@ -709,18 +709,24 @@ async def status_cmd(update, context):
 
 async def chat(update, context):
     latest = STATE.get('last_scan') or {}
-    prompt = f"तू Mahakali Supreme V9 आहेस. मराठीत उत्तर दे. नफ्याची हमी देऊ नकोस. Scan info: {json.dumps(latest, ensure_ascii=False)[:4000]}\nप्रश्न: {update.message.text}"
+    user_msg = update.message.text or ""
+    prompt = f"तू Mahakali Supreme V9 आहेस. मराठीत थोडक्यात उत्तर दे.\nमार्केट डेटा: {latest}\nप्रश्न: {user_msg}"
     try:
         res = await asyncio.to_thread(
-            requests.post, AI_URL,
-            json={'messages': [{'role': 'user', 'content': prompt}], 'model': 'openai', 'jsonMode': False},
-            timeout=18, headers={'Content-Type': 'application/json'}
+            requests.post,
+            AI_URL,
+            json={'messages': [{'role': 'user', 'content': prompt}]},
+            timeout=25,
+            headers={'Content-Type': 'application/json'}
         )
-        answer = res.text.strip() if res.status_code == 200 and res.text.strip() else 'AI उत्तर सध्या उपलब्ध नाही.'
-    except Exception:
-        answer = 'AI उत्तर सध्या उपलब्ध नाही.'
+        if res.status_code == 200:
+            answer = res.text.strip()
+        else:
+            answer = f"AI Error ({res.status_code}): {res.text[:200]}"
+    except Exception as e:
+        answer = f"AI उत्तर सध्या उपलब्ध नाही. (कारण: {str(e)[:150]})"
     await update.message.reply_text(answer[:4000])
-
+  
 
 web = Flask(__name__)
 
