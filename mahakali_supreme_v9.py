@@ -447,7 +447,7 @@ def scan():
     }
     STATE['opportunities'] = opportunities[:10]
     save_state()
-        return new_news, opportunities, opened, closed, be_events, skipped, nifty_regime
+    return new_news, opportunities, opened, closed, be_events, skipped, nifty_regime
 
 
 def money(x):
