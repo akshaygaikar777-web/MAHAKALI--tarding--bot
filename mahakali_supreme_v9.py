@@ -588,13 +588,15 @@ def main():
     scheduler.add_job(monitor_cycle, 'interval', seconds=60)
     scheduler.add_job(scan_cycle, 'interval', minutes=5)
 
+    
     async def post_init(app):
         scheduler.start()
         await send("🔱 Mahakali Supreme V9 Live! MTF + Hybrid AI + Live Exit Monitor चालू.")
 
     tg_app.post_init = post_init
+    asyncio.set_event_loop(asyncio.new_event_loop())
     tg_app.run_polling(drop_pending_updates=True)
-
+    
 
 if __name__ == '__main__':
     main()
