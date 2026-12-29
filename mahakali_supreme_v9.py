@@ -4,6 +4,8 @@ Research/alert/paper mode ONLY. No broker connection and no real orders.
 Install: pip install python-telegram-bot apscheduler flask requests numpy pytz feedparser
 Required env: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 Optional env:
+  GEMINI_API_KEY=your_gemini_key_here
+  AI_URL=https://text.pollinations.ai/
   STARTING_CAPITAL=100000
   RISK_PER_TRADE=0.01
   MAX_DAILY_LOSS=0.03
@@ -28,6 +30,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, Con
 IST = pytz.timezone('Asia/Kolkata')
 TOKEN = os.getenv('TELEGRAM_BOT_TOKEN', '').strip()
 CHAT_ID = os.getenv('TELEGRAM_CHAT_ID', '').strip()
+GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '').strip()
 AI_URL = os.getenv('AI_URL', 'https://text.pollinations.ai/').strip()
 STARTING_CAPITAL = float(os.getenv('STARTING_CAPITAL', '100000'))
 RISK_PER_TRADE = float(os.getenv('RISK_PER_TRADE', '0.01'))
@@ -51,6 +54,32 @@ NEG = {'loss', 'downgrade', 'fraud', 'penalty', 'probe', 'investigation', 'defau
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 log = logging.getLogger('MahakaliSupremeV9')
 lock = threading.RLock()
+
+
+def ask_ai(prompt, timeout=20):
+    """Uses Gemini API first (if GEMINI_API_KEY is set), else falls back to Pollinations."""
+    if GEMINI_API_KEY:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+        r = requests.post(
+            url,
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=timeout,
+            headers={"Content-Type": "application/json"}
+        )
+        if r.status_code == 200:
+            data = r.json()
+            return data['candidates'][0]['content']['parts'][0]['text'].strip()
+        raise RuntimeError(f"Gemini Error ({r.status_code}): {r.text[:150]}")
+
+    r = requests.post(
+        AI_URL,
+        json={'messages': [{'role': 'user', 'content': prompt}]},
+        timeout=timeout,
+        headers={'Content-Type': 'application/json'}
+    )
+    if r.status_code == 200 and r.text.strip():
+        return r.text.strip()
+    raise RuntimeError(f"Pollinations Error ({r.status_code}): {r.text[:150]}")
 
 
 def fresh_state():
@@ -156,7 +185,7 @@ def atr(highs, lows, closes, period=14):
 class Feed:
     headers = {'User-Agent': 'Mozilla/5.0 MahakaliSupremeV9'}
 
-    def get(self, symbol, interval='5m', range_='5d'): 
+    def get(self, symbol, interval='5m', range_='5d'):
         try:
             url = f'https://query1.finance.yahoo.com/v8/finance/chart/{requests.utils.quote(symbol)}?interval={interval}&range={range_}'
             response = requests.get(url, headers=self.headers, timeout=12)
@@ -211,7 +240,6 @@ def get_nifty_regime():
 
 
 def check_mtf_confirmation(symbol, bias):
-    """Confirm 5m signal with 15m trend."""
     if not STATE.get('mtf_filter_enabled', True):
         return True, 'MTF OFF'
     m15 = feed.get(symbol, interval='15m', range_='10d')
@@ -225,7 +253,6 @@ def check_mtf_confirmation(symbol, bias):
 
 
 def ai_second_opinion(item, nifty_regime):
-    """Hybrid AI filter: asks external AI to approve or skip high-score setups."""
     if not STATE.get('ai_filter_enabled', True):
         return True, 'AI filter OFF'
     m = item['market']
@@ -242,16 +269,9 @@ def ai_second_opinion(item, nifty_regime):
         f"Reply strictly starting with APPROVE or SKIP followed by a 1-line Marathi reason."
     )
     try:
-        res = requests.post(
-            AI_URL,
-            json={'messages': [{'role': 'user', 'content': prompt}], 'model': 'openai', 'jsonMode': False},
-            timeout=15,
-            headers={'Content-Type': 'application/json'}
-        )
-        if res.status_code == 200 and res.text.strip():
-            txt = res.text.strip()
-            approved = not txt.upper().startswith('SKIP')
-            return approved, txt[:200]
+        txt = ask_ai(prompt, timeout=18)
+        approved = not txt.upper().startswith('SKIP')
+        return approved, txt[:200]
     except Exception as exc:
         log.warning('AI filter unavailable: %s', exc)
     return True, 'AI unavailable (rule-based fallback)'
@@ -376,7 +396,6 @@ def update_paper_trades(market_data, force_squareoff=False):
         m = market_data.get(symbol)
         if not m:
             continue
-
         entry = float(trade['entry'])
         old_stop = float(trade['stop'])
         atr_value = float(m.get('atr') or 0)
@@ -417,406 +436,4 @@ def update_paper_trades(market_data, force_squareoff=False):
         else:
             trade['best_price'] = min(float(trade['best_price']), float(m['bar_low']))
             risk = float(trade.get('initial_stop', old_stop)) - entry
-            if risk > 0 and trade['best_price'] <= entry - risk and not trade['break_even']:
-                trade['stop'] = min(float(trade['stop']), entry)
-                trade['break_even'] = True
-                changed = True
-                if not trade['be_alerted']:
-                    trade['be_alerted'] = True
-                    be_events.append(dict(trade))
-            if trade['break_even'] and atr_value > 0:
-                trailing = trade['best_price'] + atr_value
-                if trailing < float(trade['stop']):
-                    trade['stop'] = round(trailing, 2)
-                    changed = True
-            if float(m['bar_high']) >= float(trade['stop']):
-                exit_price = float(trade['stop'])
-                reason = 'TRAILING / STOP LOSS'
-            elif float(m['bar_low']) <= float(trade['target']):
-                exit_price = float(trade['target'])
-                reason = 'TARGET'
-
-        if exit_price is None:
-            continue
-
-        points = exit_price - entry if direction == 'BUY' else entry - exit_price
-        pnl = round(points * trade['quantity'], 2)
-        trade.update({
-            'status': 'CLOSED',
-            'exit': round(exit_price, 2),
-            'closed_at': datetime.now(IST).isoformat(),
-            'reason': reason,
-            'pnl': pnl
-        })
-        STATE['capital'] = round(STATE['capital'] + pnl, 2)
-        STATE['daily_pnl'] = round(STATE['daily_pnl'] + pnl, 2)
-        STATE['trades'].append(trade)
-        del STATE['active'][symbol]
-        closed.append(trade)
-        changed = True
-
-    if STATE['daily_pnl'] <= -STARTING_CAPITAL * MAX_DAILY_LOSS:
-        STATE['daily_locked'] = True
-
-    if changed or closed:
-        save_state()
-    return closed, be_events
-
-
-def monitor_active_trades():
-    if not STATE.get('active') or not market_open():
-        return [], []
-    markets = {}
-    for symbol in list(STATE['active'].keys()):
-        market = feed.get(symbol)
-        if market:
-            markets[symbol] = market
-    return update_paper_trades(markets, force_squareoff=is_squareoff_time())
-
-
-def scan():
-    new_news = news_scan()
-    nifty_regime, _ = get_nifty_regime()
-    markets = {}
-    opportunities = []
-    for symbol in SYMBOLS:
-        m = feed.get(symbol)
-        if not m:
-            continue
-        markets[symbol] = m
-        tech = analyze(m)
-        relevant = [n for n in new_news if symbol in n['symbols']]
-        positive = any(n['sentiment'] == 'POSITIVE' and n['impact'] != 'LOW' for n in relevant)
-        negative = any(n['sentiment'] == 'NEGATIVE' and n['impact'] != 'LOW' for n in relevant)
-        strategies = []
-        if positive and tech['breakout'] and m['volratio'] >= 1.2:
-            strategies.append(('NEWS_BREAKOUT', min(95, tech['score'] + 15)))
-        if negative and tech['breakdown'] and m['volratio'] >= 1.2:
-            strategies.append(('NEWS_BREAKDOWN', min(95, tech['score'] + 15)))
-        if tech['score'] >= 55:
-            strategies.append(('MOMENTUM', tech['score']))
-        if strategies:
-            opportunities.append({
-                'symbol': symbol,
-                'market': m,
-                'technical': tech,
-                'news': relevant,
-                'strategies': strategies,
-                'nifty_regime': nifty_regime,
-            })
-
-    closed, be_events = update_paper_trades(markets, force_squareoff=is_squareoff_time())
-    opened = []
-    skipped = []
-
-    if market_open() and not is_squareoff_time() and not STATE['daily_locked']:
-        for item in opportunities:
-            if len(STATE['active']) >= MAX_ACTIVE_TRADES:
-                              break
-            if item['technical']['score'] < 65:
-                continue
-            bias = item['technical']['bias']
-            # Smart Market Regime check
-            if nifty_regime == 'BEARISH' and bias == 'BULLISH':
-                skipped.append((item['symbol'], 'NIFTY Bearish regime'))
-                continue
-            if nifty_regime == 'BULLISH' and bias == 'BEARISH':
-                skipped.append((item['symbol'], 'NIFTY Bullish regime'))
-                continue
-            # Multi-Timeframe 15m check
-            mtf_ok, mtf_note = check_mtf_confirmation(item['symbol'], bias)
-            if not mtf_ok:
-                skipped.append((item['symbol'], mtf_note))
-                continue
-            # Hybrid AI Second-Opinion check
-            ai_ok, ai_note = ai_second_opinion(item, nifty_regime)
-            if not ai_ok:
-                skipped.append((item['symbol'], f'AI SKIP: {ai_note}'))
-                continue
-            trade = open_paper_trade(item['symbol'], item['market'], item['technical'], item['strategies'][0][0], ai_note, mtf_note)
-            if trade:
-                opened.append(trade)
-
-    STATE['opportunities'] = (STATE['opportunities'] + opportunities)[-1000:]
-    STATE['last_scan'] = {
-        'new': new_news,
-        'opportunities': opportunities,
-        'closed': closed,
-        'opened': opened,
-        'be_events': be_events,
-        'skipped': skipped,
-        'nifty_regime': nifty_regime,
-    }
-    save_state()
-    return STATE['last_scan']
-
-
-def money(x):
-    return f'₹{x:,.2f}'
-
-
-def fmt(item):
-    m = item['market']
-    t = item['technical']
-    news = '\n'.join('• ' + n['sentiment'] + '/' + n['impact'] + ': ' + n['title'][:120] for n in item['news'][:2]) or '• थेट कंपनीची बातमी सापडली नाही'
-    strategies = '\n'.join(f'• {name}: {score}/100' for name, score in item['strategies'])
-    return (
-        f"🎯 MAHAKALI SUPREME V9 SIGNAL\n"
-        f"शेअर: {item['symbol']} | भाव: ₹{m['price']:.2f}\n"
-        f"कल: {t['bias']} | NIFTY: {item.get('nifty_regime', 'NA')}\n"
-        f"स्कोअर: {t['score']}/100 (हा win-probability नाही)\n"
-        f"RSI: {m['rsi'] and round(m['rsi'], 1)} | Volume: {m['volratio']:.2f}x | ATR: {m['atr']:.2f}\n"
-        f"कारणे: {', '.join(t['reasons'])}\n\nबातम्या:\n{news}\n\nरणनीती:\n{strategies}\n"
-        "⚠️ फक्त Paper signal; प्रत्यक्ष ऑर्डर नाही."
-    )
-
-
-def stats_text():
-    trades = STATE['trades']
-    wins = sum(1 for t in trades if t.get('pnl', 0) > 0)
-    losses = sum(1 for t in trades if t.get('pnl', 0) < 0)
-    total = len(trades)
-    winrate = (wins / total * 100) if total else 0
-    gross_win = sum(t.get('pnl', 0) for t in trades if t.get('pnl', 0) > 0)
-    gross_loss = abs(sum(t.get('pnl', 0) for t in trades if t.get('pnl', 0) < 0))
-    pf = (gross_win / gross_loss) if gross_loss else (float('inf') if gross_win else 0)
-    return (
-        f"📊 MAHAKALI SUPREME V9 STATS\n"
-        f"बंद ट्रेड: {total} | जिंकले: {wins} | हरले: {losses}\n"
-        f"Win rate: {winrate:.1f}% | Profit factor: {'∞' if pf == float('inf') else f'{pf:.2f}'}\n"
-        f"एकूण P/L: {money(STATE['capital'] - STARTING_CAPITAL)}\n"
-        f"सध्याचे Paper capital: {money(STATE['capital'])}\n"
-        f"आजचा P/L: {money(STATE['daily_pnl'])} | चालू ट्रेड: {len(STATE['active'])}\n"
-        f"Daily lock: {'ON' if STATE['daily_locked'] else 'OFF'}"
-    )
-
-
-def market_brain_report():
-    try:
-        regime, m = get_nifty_regime()
-        if not m:
-            return "🧠 Market Brain: NIFTY डेटा सध्या उपलब्ध नाही."
-        volatility = (m['atr'] / m['price'] * 100) if m['atr'] and m['price'] else 0
-        return (
-            f"🧠 MAHAKALI SUPREME V9 MARKET BRAIN\n"
-            f"NIFTY (15m): {m['price']:.2f}\n"
-            f"Market regime: {regime}\n"
-            f"RSI: {m['rsi']:.1f} | ATR/price: {volatility:.2f}% | Vol: {m['volratio']:.2f}x\n"
-            "हा तांत्रिक snapshot आहे; prediction किंवा buy/sell हमी नाही."
-        )
-    except Exception as exc:
-        log.warning('Market brain failed: %s', exc)
-        return "🧠 Market Brain ला सध्या डेटा मिळत नाही."
-
-
-app = None
-
-
-async def send(message):
-    if app and CHAT_ID:
-        try:
-            await app.bot.send_message(chat_id=CHAT_ID, text=message)
-        except Exception:
-            log.exception('Telegram send failed')
-
-
-async def start(update, context):
-    await update.message.reply_text(
-        '🚀 MAHAKALI SUPREME V9 ACTIVE\n'
-        'Multi-Timeframe (5m+15m) + Hybrid AI Filter + Live Exit Monitor + 3:15 PM Auto Square-off\n'
-        '/scan /brain /paper /stats /capital /status /auto_on /auto_off /ai_on /ai_off\n'
-        'फक्त Paper Trading; प्रत्यक्ष ऑर्डर नाहीत.'
-    )
-
-
-async def scan_cmd(update, context):
-    await update.message.reply_text('🔍 Supreme V9 स्कॅन सुरू आहे...')
-    result = await asyncio.to_thread(scan)
-    await update.message.reply_text(
-        f"✅ स्कॅन पूर्ण (NIFTY: {result['nifty_regime']})\n"
-        f"संधी: {len(result['opportunities'])} | नवीन Paper Trades: {len(result['opened'])} | "
-        f"बंद: {len(result['closed'])} | Filter ने थांबवले: {len(result['skipped'])}"
-    )
-    for item in result['opportunities'][:4]:
-        await update.message.reply_text(fmt(item))
-
-
-async def brain_cmd(update, context):
-    await update.message.reply_text(await asyncio.to_thread(market_brain_report))
-
-
-async def stats_cmd(update, context):
-    await update.message.reply_text(stats_text())
-
-
-async def capital_cmd(update, context):
-    await update.message.reply_text(
-        f"Starting capital: {money(STARTING_CAPITAL)}\n"
-        f"Current paper capital: {money(STATE['capital'])}\n"
-        f"आजचा P/L: {money(STATE['daily_pnl'])}"
-    )
-
-
-async def paper_cmd(update, context):
-    active = list(STATE['active'].values())
-    if not active:
-        await update.message.reply_text('सध्या active paper trade नाही.')
-        return
-    for t in active:
-        await update.message.reply_text(
-            f"{t['symbol']} {t['direction']}\n"
-            f"Entry ₹{t['entry']} | SL ₹{t['stop']} | Target ₹{t['target']}\n"
-            f"Qty {t['quantity']} | Risk {money(t['risk_cash'])}\n"
-            f"MTF: {t.get('mtf_note', '-')} | BE: {'ON' if t.get('break_even') else 'OFF'}"
-        )
-
-
-async def auto_on_cmd(update, context):
-    STATE['auto_enabled'] = True
-    save_state()
-    await update.message.reply_text('🤖 Autonomous V9 ON. दर 10 मिनिटांनी scan + दर 1 मिनिटांनी Live Exit monitor चालेल.')
-
-
-async def auto_off_cmd(update, context):
-    STATE['auto_enabled'] = False
-    save_state()
-    await update.message.reply_text('⏸️ नवीन automatic entries बंद. चालू Paper Trades चा Live Exit monitor सुरू राहील.')
-
-
-async def ai_on_cmd(update, context):
-    STATE['ai_filter_enabled'] = True
-    save_state()
-    await update.message.reply_text('🧠 Hybrid AI Second-Opinion Filter: ON')
-
-
-async def ai_off_cmd(update, context):
-    STATE['ai_filter_enabled'] = False
-    save_state()
-    await update.message.reply_text('⚙️ Hybrid AI Filter: OFF (फक्त नियम-आधारित चालेल)')
-
-
-async def status_cmd(update, context):
-    await update.message.reply_text(
-        f"📊 MAHAKALI SUPREME V9\n"
-        f"Autonomous: {'ON' if STATE.get('auto_enabled', False) else 'OFF'}\n"
-        f"AI Filter: {'ON' if STATE.get('ai_filter_enabled', True) else 'OFF'}\n"
-        f"15m MTF Filter: {'ON' if STATE.get('mtf_filter_enabled', True) else 'OFF'}\n"
-        f"Active trades: {len(STATE['active'])} | Capital: {money(STATE['capital'])}\n"
-        f"Market: {'OPEN' if market_open() else 'CLOSED'}\n"
-        "Mode: PAPER ONLY (No Real Orders)"
-    )
-
-
-async def chat(update, context):
-    latest = STATE.get('last_scan') or {}
-    user_msg = update.message.text or ""
-    prompt = f"तू Mahakali Supreme V9 आहेस. मराठीत थोडक्यात उत्तर दे.\nमार्केट डेटा: {latest}\nप्रश्न: {user_msg}"
-    try:
-        res = await asyncio.to_thread(
-            requests.post,
-            AI_URL,
-            json={'messages': [{'role': 'user', 'content': prompt}]},
-            timeout=25,
-            headers={'Content-Type': 'application/json'}
-        )
-        if res.status_code == 200:
-            answer = res.text.strip()
-        else:
-            answer = f"AI Error ({res.status_code}): {res.text[:200]}"
-    except Exception as e:
-        answer = f"AI उत्तर सध्या उपलब्ध नाही. (कारण: {str(e)[:150]})"
-    await update.message.reply_text(answer[:4000])
-  
-
-web = Flask(__name__)
-
-
-@web.route('/')
-def health():
-    return 'Mahakali Supreme V9 is running - MTF + HYBRID AI + LIVE EXIT MONITOR (PAPER ONLY)', 200
-
-
-def run_web():
-    web.run(host='0.0.0.0', port=int(os.getenv('PORT', '10000')))
-
-
-async def monitor_cycle():
-    try:
-        closed, be_events = await asyncio.to_thread(monitor_active_trades)
-        for t in be_events:
-            await send(
-                f"🔒 BREAK-EVEN LOCKED (+1R)\n{t['symbol']} {t['direction']}\n"
-                f"SL आता Entry (₹{t['entry']}) वर सेट केला आहे. आता तोटा होण्याची शक्यता नाही."
-            )
-        for trade in closed:
-            icon = '✅' if trade['pnl'] > 0 else '🛑'
-            await send(
-                f"{icon} PAPER TRADE CLOSED (LIVE MONITOR)\n"
-                f"{trade['symbol']} {trade['direction']} | {trade['reason']}\n"
-                f"Entry: ₹{trade['entry']} → Exit: ₹{trade['exit']}\n"
-                f"P/L: {money(trade['pnl'])}\n{stats_text()}"
-            )
-    except Exception:
-        log.exception('Monitor cycle failed')
-
-
-async def scheduled_cycle():
-    try:
-        if not STATE.get('auto_enabled', False) or not market_open():
-            return
-        result = await asyncio.to_thread(scan)
-        for trade in result['opened'][:5]:
-            await send(
-                f"🧪 PAPER TRADE OPEN (V9)\n"
-                f"{trade['symbol']} {trade['direction']}\n"
-                f"Entry ₹{trade['entry']} | SL ₹{trade['stop']} | Target ₹{trade['target']}\n"
-                f"Qty {trade['quantity']} | Risk {money(trade['risk_cash'])}\n"
-                f"MTF: {trade.get('mtf_note', '-')}\nAI: {trade.get('ai_note', '-')}\n"
-                "प्रत्यक्ष ऑर्डर नाही."
-            )
-        for t in result.get('be_events', []):
-            await send(f"🔒 BREAK-EVEN LOCKED: {t['symbol']} SL → ₹{t['entry']}")
-        for trade in result['closed']:
-            icon = '✅' if trade['pnl'] > 0 else '🛑'
-            await send(
-                f"{icon} PAPER TRADE CLOSED\n{trade['symbol']} {trade['reason']}\n"
-                f"P/L: {money(trade['pnl'])}\n{stats_text()}"
-            )
-    except Exception:
-        log.exception('Scheduled scan failed')
-
-
-async def main():
-    global app
-    if not TOKEN or not CHAT_ID:
-        raise RuntimeError('Render Environment मध्ये TELEGRAM_BOT_TOKEN आणि TELEGRAM_CHAT_ID सेट करा.')
-    app = ApplicationBuilder().token(TOKEN).build()
-    for command, handler in [
-        ('start', start), ('scan', scan_cmd), ('brain', brain_cmd),
-        ('stats', stats_cmd), ('capital', capital_cmd), ('paper', paper_cmd),
-        ('status', status_cmd), ('auto_on', auto_on_cmd), ('auto_off', auto_off_cmd),
-        ('ai_on', ai_on_cmd), ('ai_off', ai_off_cmd),
-    ]:
-        app.add_handler(CommandHandler(command, handler))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat))
-    scheduler = AsyncIOScheduler(timezone=IST)
-    scheduler.add_job(monitor_cycle, 'interval', minutes=1, max_instances=1, coalesce=True)
-    scheduler.add_job(scheduled_cycle, 'interval', minutes=10, max_instances=1, coalesce=True)
-    scheduler.start()
-    async with app:
-        await app.start()
-        await app.updater.start_polling()
-        log.info('Mahakali Supreme V9 started')
-        try:
-            while True:
-                await asyncio.sleep(1)
-        finally:
-            scheduler.shutdown(wait=False)
-            await app.updater.stop()
-            await app.stop()
-
-
-if __name__ == '__main__':
-    threading.Thread(target=run_web, daemon=True).start()
-    asyncio.run(main())
-    
+            
