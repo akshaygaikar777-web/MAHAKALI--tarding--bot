@@ -45,17 +45,28 @@ lock = threading.RLock()
 
 def ask_ai(prompt, timeout=20):
     if GEMINI_API_KEY:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={GEMINI_API_KEY}"
-        r = requests.post(
-            url,
-            json={"contents": [{"parts": [{"text": prompt}]}]},
-            timeout=timeout,
-            headers={"Content-Type": "application/json"}
-        )
-        if r.status_code == 200:
-            data = r.json()
-            return data['candidates'][0]['content']['parts'][0]['text'].strip()
-        raise RuntimeError(f"Gemini Error ({r.status_code}): {r.text[:150]}")
+        models_to_try = [
+            "gemini-flash-latest",
+            "gemini-2.5-flash-lite",
+            "gemini-3-flash-preview",
+        ]
+        last_err = ""
+        for model in models_to_try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+            try:
+                r = requests.post(
+                    url,
+                    json={"contents": [{"parts": [{"text": prompt}]}]},
+                    timeout=timeout,
+                    headers={"Content-Type": "application/json"}
+                )
+                if r.status_code == 200:
+                    data = r.json()
+                    return data['candidates'][0]['content']['parts'][0]['text'].strip()
+                last_err = f"{model} ({r.status_code}): {r.text[:100]}"
+            except Exception as e:
+                last_err = f"{model} exc: {str(e)[:100]}"
+        log.warning("All Gemini models failed: %s", last_err)
 
     r = requests.post(
         AI_URL,
@@ -65,7 +76,8 @@ def ask_ai(prompt, timeout=20):
     )
     if r.status_code == 200 and r.text.strip():
         return r.text.strip()
-    raise RuntimeError(f"Pollinations Error ({r.status_code}): {r.text[:150]}")
+    raise RuntimeError(f"AI unavailable ({r.status_code}): {r.text[:120]}")
+    
 
 
 def fresh_state():
