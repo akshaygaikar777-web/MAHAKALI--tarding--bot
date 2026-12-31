@@ -44,13 +44,13 @@ lock = threading.RLock()
 
 
 def ask_ai(prompt, timeout=20):
+    # 1. Pahile Gemini try kar
     if GEMINI_API_KEY:
         models_to_try = [
             "gemini-flash-latest",
             "gemini-2.5-flash-lite",
             "gemini-3-flash-preview",
         ]
-        last_err = ""
         for model in models_to_try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
             try:
@@ -63,20 +63,32 @@ def ask_ai(prompt, timeout=20):
                 if r.status_code == 200:
                     data = r.json()
                     return data['candidates'][0]['content']['parts'][0]['text'].strip()
-                last_err = f"{model} ({r.status_code}): {r.text[:100]}"
-            except Exception as e:
-                last_err = f"{model} exc: {str(e)[:100]}"
-        log.warning("All Gemini models failed: %s", last_err)
+            except Exception:
+                continue
 
-    r = requests.post(
-        AI_URL,
-        json={'messages': [{'role': 'user', 'content': prompt}]},
-        timeout=timeout,
-        headers={'Content-Type': 'application/json'}
-    )
-    if r.status_code == 200 and r.text.strip():
-        return r.text.strip()
-    raise RuntimeError(f"AI unavailable ({r.status_code}): {r.text[:120]}")
+    # 2. Gemini busy aslyas direct Groq (Superfast + High Free Limit)
+    groq_key = os.getenv('GROQ_API_KEY', '').strip()
+    if groq_key:
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {groq_key}",
+                    "Content-Type": "application/json"
+                },
+                json={
+                    "model": "llama-3.3-70b-versatile",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.4
+                },
+                timeout=timeout
+            )
+            if r.status_code == 200:
+                return r.json()["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            log.warning("Groq failed: %s", e)
+
+    raise RuntimeError("Sadhya Gemini ani Groq donhi busy aahet. Krupaya thodya velane prayatna kara.")
     
 
 
