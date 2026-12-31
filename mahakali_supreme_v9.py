@@ -91,70 +91,108 @@ def ask_ai(prompt, timeout=20):
     raise RuntimeError("Sadhya Gemini ani Groq donhi busy aahet. Krupaya thodya velane prayatna kara.")
     
 
-def get_nifty_options_summary():
-    """Yahoo Finance (^NSEI) वापरून Nifty Option Trading साठी Support, Resistance, ATM Strike आणि CE/PE कल देतो."""
-    try:
-        import yfinance as yf
-        df = yf.download("^NSEI", period="5d", interval="15m", progress=False)
-        if df is None or df.empty:
-            return "⚠️ सध्या Nifty डेटा उपलब्ध नाही. थोड्या वेळाने प्रयत्न करा."
+def get_index_options_summary(symbol="^NSEI", name="NIFTY", step=50):
+  """Yahoo Finance वापरून Nifty/BankNifty/Sensex/FinNifty साठी Confluence Score आणि CE/PE कल देतो."""
+  try:
+    import yfinance as yf
 
-        # MultiIndex असल्यास कॉलम सरळ करणे
-        if hasattr(df.columns, "levels"):
-            df.columns = [c[0] for c in df.columns]
+    df = yf.download(symbol, period="5d", interval="15m", progress=False)
+    if df is None or df.empty:
+      return f"⚠️ सध्या {name} डेटा उपलब्ध नाही."
 
-        close = df["Close"].dropna()
-        high = df["High"].dropna()
-        low = df["Low"].dropna()
+    if hasattr(df.columns, "levels"):
+      df.columns = [c[0] for c in df.columns]
 
-        spot = round(float(close.iloc[-1]), 2)
-        atm_strike = round(spot / 50) * 50
+    close = df["Close"].dropna()
+    high = df["High"].dropna()
+    low = df["Low"].dropna()
 
-        # EMA 9 आणि EMA 21 ट्रेंड
-        ema9 = float(close.ewm(span=9, adjust=False).mean().iloc[-1])
-        ema21 = float(close.ewm(span=21, adjust=False).mean().iloc[-1])
+    spot = round(float(close.iloc[-1]), 2)
+    atm_strike = round(spot / step) * step
 
-        # RSI (14)
-        delta = close.diff()
-        gain = delta.clip(lower=0).rolling(14).mean()
-        loss = (-delta.clip(upper=0)).rolling(14).mean()
-        rs = gain / loss.replace(0, float("nan"))
-        rsi_series = 100 - (100 / (1 + rs))
-        rsi = round(float(rsi_series.iloc[-1]), 1) if not rsi_series.dropna().empty else 50.0
+    # Indicators
+    ema9 = float(close.ewm(span=9, adjust=False).mean().iloc[-1])
+    ema21 = float(close.ewm(span=21, adjust=False).mean().iloc[-1])
+    ema50 = float(close.ewm(span=50, adjust=False).mean().iloc[-1])
 
-        # तात्काळ Support आणि Resistance (शेवटच्या 20 कॅन्डल्स - 15m)
-        recent_high = round(float(high.tail(20).max()), 2)
-        recent_low = round(float(low.tail(20).min()), 2)
+    delta = close.diff()
+    gain = delta.clip(lower=0).rolling(14).mean()
+    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    rs = gain / loss.replace(0, float("nan"))
+    rsi_series = 100 - (100 / (1 + rs))
+    rsi = (
+        round(float(rsi_series.iloc[-1]), 1)
+        if not rsi_series.dropna().empty
+        else 50.0
+    )
 
-        # ऑप्शन सिग्नल आणि सल्ला
-        if ema9 > ema21 and rsi > 55 and rsi < 70:
-            bias = f"BULLISH 🟢 ({atm_strike} CE साठी अनुकूल)"
-            plan = f"स्टॉपलॉस: {recent_low} च्या खाली | लक्ष: {recent_high}"
-        elif ema9 < ema21 and rsi < 45 and rsi > 30:
-            bias = f"BEARISH 🔴 ({atm_strike} PE साठी अनुकूल)"
-            plan = f"स्टॉपलॉस: {recent_high} च्या वर | लक्ष: {recent_low}"
-        elif rsi >= 70:
-            bias = "OVERBOUGHT ⚠️ (नवीन CE टाळा, Profit Book करा)"
-            plan = f"Resistance: {recent_high}"
-        elif rsi <= 30:
-            bias = "OVERSOLD ⚠️ (नवीन PE टाळा, Bounce ची शक्यता)"
-            plan = f"Support: {recent_low}"
-        else:
-            bias = "SIDEWAYS ⚪ (ट्रेड टाळा / Wait & Watch)"
-            plan = "Theta Decay मुळे सध्या ऑप्शन बाइंग जोखमीचे आहे."
+    recent_high = round(float(high.tail(20).max()), 2)
+    recent_low = round(float(low.tail(20).min()), 2)
+    prev_close = float(close.iloc[-2])
 
-        return (
-            f"📊 **NIFTY OPTIONS ANALYSIS (15m)**\n"
-            f"• Spot Price: **{spot}**\n"
-            f"• ATM Strike: **{atm_strike}**\n"
-            f"• Support (15m Low): **{recent_low}**\n"
-            f"• Resistance (15m High): **{recent_high}**\n"
-            f"• RSI (14): **{rsi}** | EMA9: **{round(ema9,1)}** / EMA21: **{round(ema21,1)}**\n"
-            f"• मार्केट कल: **{bias}**\n"
-            f"• सल्ला: {plan}"
-        )
-    except Exception as e:
-        return f"⚠️ Option डेटा आणताना अडचण आली: {str(e)}"
+    # Confluence Score (Bullish vs Bearish)
+    bull_score = 0
+    bear_score = 0
+
+    if ema9 > ema21:
+      bull_score += 25
+    else:
+      bear_score += 25
+
+    if spot > ema50:
+      bull_score += 20
+    else:
+      bear_score += 20
+
+    if 55 <= rsi < 70:
+      bull_score += 25
+    elif 30 < rsi <= 45:
+      bear_score += 25
+
+    if spot > prev_close:
+      bull_score += 15
+    else:
+      bear_score += 15
+
+    if spot >= (recent_low + (recent_high - recent_low) * 0.6):
+      bull_score += 15
+    elif spot <= (recent_low + (recent_high - recent_low) * 0.4):
+      bear_score += 15
+
+    # Final Signal
+    if rsi >= 70:
+      bias = "OVERBOUGHT ⚠️ (नवीन CE टाळा, Profit Book करा)"
+      plan = f"Resistance: {recent_high}"
+      score_txt = f"Bullish Strength: {bull_score}/100"
+    elif rsi <= 30:
+      bias = "OVERSOLD ⚠️ (नवीन PE टाळा, Bounce ची शक्यता)"
+      plan = f"Support: {recent_low}"
+      score_txt = f"Bearish Strength: {bear_score}/100"
+    elif bull_score >= 75:
+      bias = f"STRONG BULLISH 🟢 ({atm_strike} CE साठी अनुकूल)"
+      plan = f"स्टॉपलॉस: {recent_low} च्या खाली | लक्ष: {recent_high}"
+      score_txt = f"Confluence Score: {bull_score}/100"
+    elif bear_score >= 75:
+      bias = f"STRONG BEARISH 🔴 ({atm_strike} PE साठी अनुकूल)"
+      plan = f"स्टॉपलॉस: {recent_high} च्या वर | लक्ष: {recent_low}"
+      score_txt = f"Confluence Score: {bear_score}/100"
+    else:
+      bias = "SIDEWAYS ⚪ (ट्रेड टाळा / Wait & Watch)"
+      plan = "Theta Decay मुळे सध्या ऑप्शन बाइंग जोखमीचे आहे."
+      score_txt = f"Bull: {bull_score} | Bear: {bear_score}"
+
+    return (
+        f"📊 *{name} OPTIONS (15m)*\n"
+        f"• Spot: *{spot}* | ATM: *{atm_strike}*\n"
+        f"• Sup: *{recent_low}* | Res: *{recent_high}*\n"
+        f"• RSI: *{rsi}* | EMA9/21: *{round(ema9,1)}* / *{round(ema21,1)}*\n"
+        f"• {score_txt}\n"
+        f"• कल: *{bias}*\n"
+        f"• सल्ला: {plan}"
+    )
+  except Exception as e:
+    return f"⚠️ {name} डेटा एरर: {str(e)}"
+      
         
         
 def fresh_state():
