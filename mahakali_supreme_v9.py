@@ -682,7 +682,7 @@ def main():
     tg_app.add_handler(CommandHandler('mtf_on', cmd_mtf_on))
     tg_app.add_handler(CommandHandler('mtf_off', cmd_mtf_off))
     tg_app.add_handler(CommandHandler('auto_on', cmd_auto_on))
-    tg_app.add_handler(CommandHandler('auto_off', cmd_auto_off))        tg_app.add_handler(CommandHandler('options', cmd_options))
+    tg_app.add_handler(CommandHandler('auto_off', cmd_auto_off))
     tg_app.add_handler(CommandHandler('options', cmd_options))
 
     tg_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat))
