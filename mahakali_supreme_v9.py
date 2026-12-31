@@ -1,5 +1,5 @@
-"""MAHAKALI SUPREME V9 - Multi-Timeframe + Hybrid AI Filter + Live Exit Monitor.
-Research/alert/paper mode ONLY. No broker connection and no real orders.
+"""MAHAKALI SUPREME V9 — FULL AUTO AI TRADING + OPTIONS ENGINE + WEB DASHBOARD
+Research / Alert / Paper Mode ONLY. No broker connection and no real orders.
 """
 import os, asyncio, logging, re, json, threading
 from datetime import datetime, time as dtime
@@ -11,14 +11,13 @@ import requests
 import feedparser
 from flask import Flask
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from telegram import Update
-from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
+from telegram.ext import ApplicationBuilder, MessageHandler, filters
 
 IST = pytz.timezone('Asia/Kolkata')
 TOKEN = os.getenv('TELEGRAM_BOT_TOKEN', '').strip()
 CHAT_ID = os.getenv('TELEGRAM_CHAT_ID', '').strip()
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '').strip()
-AI_URL = os.getenv('AI_URL', 'https://text.pollinations.ai/').strip()
+GROQ_API_KEY = os.getenv('GROQ_API_KEY', '').strip()
 STARTING_CAPITAL = float(os.getenv('STARTING_CAPITAL', '100000'))
 RISK_PER_TRADE = float(os.getenv('RISK_PER_TRADE', '0.01'))
 MAX_DAILY_LOSS = float(os.getenv('MAX_DAILY_LOSS', '0.03'))
@@ -26,6 +25,7 @@ MAX_ACTIVE_TRADES = int(os.getenv('MAX_ACTIVE_TRADES', '3'))
 AI_FILTER_ENABLED = os.getenv('AI_FILTER_ENABLED', 'true').lower() in ('1', 'true', 'yes', 'on')
 MTF_FILTER_ENABLED = os.getenv('MTF_FILTER_ENABLED', 'true').lower() in ('1', 'true', 'yes', 'on')
 STATE_FILE = Path(os.getenv('STATE_FILE', 'mahakali_v9_state.json'))
+JOURNAL_FILE = Path(os.getenv('JOURNAL_FILE', 'trade_journal.json'))
 
 SYMBOLS = [x + '.NS' for x in """RELIANCE HDFCBANK ICICIBANK INFY TCS ITC SBIN BHARTIARTL LT AXISBANK KOTAKBANK M&M HINDUNILVR SUNPHARMA MARUTI TITAN BAJFINANCE ADANIENT ADANIPORTS NTPC POWERGRID TATASTEEL JSWSTEEL ONGC COALINDIA WIPRO TECHM HCLTECH ULTRACEMCO NESTLEIND ASIANPAINT CIPLA DRREDDY EICHERMOT GRASIM HEROMOTOCO BAJAJFINSV BRITANNIA APOLLOHOSP DIVISLAB TRENT TATAMOTORS BEL HAL SHRIRAMFIN INDUSINDBK BPCL HINDALCO""".split()]
 
@@ -41,17 +41,17 @@ NEG = {'loss', 'downgrade', 'fraud', 'penalty', 'probe', 'investigation', 'defau
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 log = logging.getLogger('MahakaliSupremeV9')
 lock = threading.RLock()
+tg_app = None
+
+
+def money(val):
+    return f"₹{float(val):,.2f}"
 
 
 def ask_ai(prompt, timeout=20):
-    # 1. Pahile Gemini try kar
     if GEMINI_API_KEY:
-        models_to_try = [
-            "gemini-flash-latest",
-            "gemini-2.5-flash-lite",
-            "gemini-3-flash-preview",
-        ]
-        for model in models_to_try:
+        models = ["gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-3-flash-preview"]
+        for model in models:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
             try:
                 r = requests.post(
@@ -61,26 +61,16 @@ def ask_ai(prompt, timeout=20):
                     headers={"Content-Type": "application/json"}
                 )
                 if r.status_code == 200:
-                    data = r.json()
-                    return data['candidates'][0]['content']['parts'][0]['text'].strip()
+                    return r.json()['candidates'][0]['content']['parts'][0]['text'].strip()
             except Exception:
                 continue
 
-    # 2. Gemini busy aslyas direct Groq (Superfast + High Free Limit)
-    groq_key = os.getenv('GROQ_API_KEY', '').strip()
-    if groq_key:
+    if GROQ_API_KEY:
         try:
             r = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {groq_key}",
-                    "Content-Type": "application/json"
-                },
-                json={
-                    "model": "llama-3.3-70b-versatile",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.4
-                },
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+                json={"model": "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": prompt}], "temperature": 0.4},
                 timeout=timeout
             )
             if r.status_code == 200:
@@ -89,112 +79,19 @@ def ask_ai(prompt, timeout=20):
             log.warning("Groq failed: %s", e)
 
     raise RuntimeError("Sadhya Gemini ani Groq donhi busy aahet. Krupaya thodya velane prayatna kara.")
-    
 
-def get_index_options_summary(symbol="^NSEI", name="NIFTY", step=50):
-  """Yahoo Finance वापरून Nifty/BankNifty/Sensex/FinNifty साठी Confluence Score आणि CE/PE कल देतो."""
-  try:
-    import yfinance as yf
 
-    df = yf.download(symbol, period="5d", interval="15m", progress=False)
-    if df is None or df.empty:
-      return f"⚠️ सध्या {name} डेटा उपलब्ध नाही."
+async def send(text):
+    if tg_app and CHAT_ID:
+        try:
+            await tg_app.bot.send_message(chat_id=CHAT_ID, text=text[:4000], parse_mode='Markdown')
+        except Exception:
+            try:
+                await tg_app.bot.send_message(chat_id=CHAT_ID, text=text[:4000])
+            except Exception as e:
+                log.warning("Telegram send failed: %s", e)
 
-    if hasattr(df.columns, "levels"):
-      df.columns = [c[0] for c in df.columns]
 
-    close = df["Close"].dropna()
-    high = df["High"].dropna()
-    low = df["Low"].dropna()
-
-    spot = round(float(close.iloc[-1]), 2)
-    atm_strike = round(spot / step) * step
-
-    # Indicators
-    ema9 = float(close.ewm(span=9, adjust=False).mean().iloc[-1])
-    ema21 = float(close.ewm(span=21, adjust=False).mean().iloc[-1])
-    ema50 = float(close.ewm(span=50, adjust=False).mean().iloc[-1])
-
-    delta = close.diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = (-delta.clip(upper=0)).rolling(14).mean()
-    rs = gain / loss.replace(0, float("nan"))
-    rsi_series = 100 - (100 / (1 + rs))
-    rsi = (
-        round(float(rsi_series.iloc[-1]), 1)
-        if not rsi_series.dropna().empty
-        else 50.0
-    )
-
-    recent_high = round(float(high.tail(20).max()), 2)
-    recent_low = round(float(low.tail(20).min()), 2)
-    prev_close = float(close.iloc[-2])
-
-    # Confluence Score (Bullish vs Bearish)
-    bull_score = 0
-    bear_score = 0
-
-    if ema9 > ema21:
-      bull_score += 25
-    else:
-      bear_score += 25
-
-    if spot > ema50:
-      bull_score += 20
-    else:
-      bear_score += 20
-
-    if 55 <= rsi < 70:
-      bull_score += 25
-    elif 30 < rsi <= 45:
-      bear_score += 25
-
-    if spot > prev_close:
-      bull_score += 15
-    else:
-      bear_score += 15
-
-    if spot >= (recent_low + (recent_high - recent_low) * 0.6):
-      bull_score += 15
-    elif spot <= (recent_low + (recent_high - recent_low) * 0.4):
-      bear_score += 15
-
-    # Final Signal
-    if rsi >= 70:
-      bias = "OVERBOUGHT ⚠️ (नवीन CE टाळा, Profit Book करा)"
-      plan = f"Resistance: {recent_high}"
-      score_txt = f"Bullish Strength: {bull_score}/100"
-    elif rsi <= 30:
-      bias = "OVERSOLD ⚠️ (नवीन PE टाळा, Bounce ची शक्यता)"
-      plan = f"Support: {recent_low}"
-      score_txt = f"Bearish Strength: {bear_score}/100"
-    elif bull_score >= 75:
-      bias = f"STRONG BULLISH 🟢 ({atm_strike} CE साठी अनुकूल)"
-      plan = f"स्टॉपलॉस: {recent_low} च्या खाली | लक्ष: {recent_high}"
-      score_txt = f"Confluence Score: {bull_score}/100"
-    elif bear_score >= 75:
-      bias = f"STRONG BEARISH 🔴 ({atm_strike} PE साठी अनुकूल)"
-      plan = f"स्टॉपलॉस: {recent_high} च्या वर | लक्ष: {recent_low}"
-      score_txt = f"Confluence Score: {bear_score}/100"
-    else:
-      bias = "SIDEWAYS ⚪ (ट्रेड टाळा / Wait & Watch)"
-      plan = "Theta Decay मुळे सध्या ऑप्शन बाइंग जोखमीचे आहे."
-      score_txt = f"Bull: {bull_score} | Bear: {bear_score}"
-
-    return (
-        f"📊 *{name} OPTIONS (15m)*\n"
-        f"• Spot: *{spot}* | ATM: *{atm_strike}*\n"
-        f"• Sup: *{recent_low}* | Res: *{recent_high}*\n"
-        f"• RSI: *{rsi}* | EMA9/21: *{round(ema9,1)}* / *{round(ema21,1)}*\n"
-        f"• {score_txt}\n"
-        f"• कल: *{bias}*\n"
-        f"• सल्ला: {plan}"
-    )
-  except Exception as e:
-    return f"⚠️ {name} डेटा एरर: {str(e)}"
-      
-        
-        
 def fresh_state():
     return {
         'capital': STARTING_CAPITAL,
@@ -207,7 +104,7 @@ def fresh_state():
         'daily_pnl': 0.0,
         'daily_date': datetime.now(IST).date().isoformat(),
         'daily_locked': False,
-        'auto_enabled': False,
+        'auto_enabled': True,
         'monitor_enabled': True,
         'ai_filter_enabled': AI_FILTER_ENABLED,
         'mtf_filter_enabled': MTF_FILTER_ENABLED,
@@ -221,6 +118,7 @@ def load_state():
             base = fresh_state()
             base.update(data)
             base['seen'] = set(base.get('seen', []))
+            base['auto_enabled'] = True
             return base
         except Exception:
             log.exception('State file unreadable; starting fresh')
@@ -239,6 +137,23 @@ def save_state():
         tmp = STATE_FILE.with_suffix('.tmp')
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
         tmp.replace(STATE_FILE)
+
+
+def log_to_journal(trade):
+    try:
+        journal = json.loads(JOURNAL_FILE.read_text(encoding='utf-8')) if JOURNAL_FILE.exists() else []
+        journal.append({
+            'time': datetime.now(IST).isoformat(),
+            'symbol': trade.get('symbol'),
+            'direction': trade.get('direction'),
+            'strategy': trade.get('strategy'),
+            'score': trade.get('score'),
+            'pnl': trade.get('pnl', 0.0),
+            'reason': trade.get('reason', ''),
+        })
+        JOURNAL_FILE.write_text(json.dumps(journal[-500:], ensure_ascii=False, indent=2), encoding='utf-8')
+    except Exception as e:
+        log.warning("Journal save failed: %s", e)
 
 
 def reset_day_if_needed():
@@ -335,6 +250,172 @@ def get_nifty_regime():
     return 'SIDEWAYS', m
 
 
+def get_india_vix():
+    try:
+        import yfinance as yf
+        df = yf.download("^INDIAVIX", period="5d", interval="15m", progress=False)
+        if df is None or df.empty:
+            return None
+        if hasattr(df.columns, "levels"):
+            df.columns = [c[0] for c in df.columns]
+        return round(float(df["Close"].dropna().iloc[-1]), 2)
+    except Exception:
+        return None
+
+
+def calculate_adx(high, low, close, period=14):
+    try:
+        import pandas as pd
+        tr1 = high - low
+        tr2 = (high - close.shift(1)).abs()
+        tr3 = (low - close.shift(1)).abs()
+        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+        up_move = high.diff()
+        down_move = -low.diff()
+        plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
+        minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
+        atr_val = tr.rolling(period).mean()
+        plus_di = 100 * (plus_dm.rolling(period).mean() / atr_val.replace(0, float("nan")))
+        minus_di = 100 * (minus_dm.rolling(period).mean() / atr_val.replace(0, float("nan")))
+        dx = (abs(plus_di - minus_di) / (plus_di + minus_di).replace(0, float("nan"))) * 100
+        adx = dx.rolling(period).mean().dropna()
+        return round(float(adx.iloc[-1]), 1) if not adx.empty else 20.0
+    except Exception:
+        return 20.0
+
+
+def get_expiry_warning(name):
+    now = datetime.now(IST)
+    wd = now.weekday()
+    expiry_days = {"FINNIFTY": 1, "BANKNIFTY": 2, "NIFTY": 3, "SENSEX": 4}
+    if expiry_days.get(name) == wd:
+        if now.time() >= dtime(13, 30):
+            return "⚠️ *आज EXPIRY (दुपारनंतर):* Theta Decay खूप वेगाने होईल — नवीन ऑप्शन बाइंग टाळा!"
+        return "ℹ️ *आज EXPIRY DAY आहे:* स्टॉपलॉस कडक ठेवा."
+    return ""
+
+
+def get_multi_index_confirmation(target_name, bias):
+    if bias not in ('BULLISH', 'BEARISH'):
+        return True, "Neutral"
+    peers = {
+        "NIFTY": ("^NSEBANK", "NIFTY_FIN_SERVICE.NS"),
+        "BANKNIFTY": ("^NSEI", "NIFTY_FIN_SERVICE.NS"),
+        "FINNIFTY": ("^NSEI", "^NSEBANK"),
+        "SENSEX": ("^NSEI", "^NSEBANK"),
+    }
+    check_syms = peers.get(target_name, ("^NSEI", "^NSEBANK"))
+    aligned = 0
+    for sym in check_syms:
+        m = feed.get(sym, interval='15m', range_='10d')
+        if not m or m.get('ema9') is None or m.get('ema20') is None:
+            continue
+        if bias == 'BULLISH' and m['ema9'] >= m['ema20']:
+            aligned += 1
+        elif bias == 'BEARISH' and m['ema9'] <= m['ema20']:
+            aligned += 1
+    if aligned == len(check_syms):
+        return True, "High Conviction ✅ (सर्व इंडेक्स एकाच दिशेला)"
+    elif aligned >= 1:
+        return True, "Moderate (अंशतः कन्फर्मेशन)"
+    return False, "Trap Alert ⚠️ (इतर इंडेक्स उलट्या दिशेला)"
+
+
+def select_option_strategy(name, atm, step, bull_score, bear_score, adx, vix, rsi_val):
+    if vix is not None and vix >= 22:
+        if adx < 22:
+            return "Long Strangle (High Vol)", f"Buy {atm + step*2} CE + Buy {atm - step*2} PE", "दोन्ही बाजूंनी मोठी मूव्हमेंट अपेक्षित."
+        if bull_score >= 70:
+            return "Bull Call Spread (Safe Bullish)", f"Buy {atm} CE + Sell {atm + step*2} CE", "High VIX मुळे Spread सुरक्षित."
+        if bear_score >= 70:
+            return "Bear Put Spread (Safe Bearish)", f"Buy {atm} PE + Sell {atm - step*2} PE", "High VIX मुळे Spread सुरक्षित."
+    if adx < 20:
+        return "Iron Condor (Sideways)", f"Sell {atm + step*2} CE / Buy {atm + step*4} CE & Sell {atm - step*2} PE / Buy {atm - step*4} PE", "मार्केट एकाच रेंजमध्ये आहे — ऑप्शन बाइंग टाळा."
+    if rsi_val >= 70:
+        return "Bear Call Spread (Profit Booking)", f"Sell {atm + step} CE + Buy {atm + step*3} CE", "Overbought — नवीन CE टाळा."
+    if rsi_val <= 30:
+        return "Bull Put Spread (Bounce Setup)", f"Sell {atm - step} PE + Buy {atm - step*3} PE", "Oversold — नवीन PE टाळा."
+    if bull_score >= 75 and adx >= 25:
+        return "Long Call (Aggressive Bullish)", f"Buy {atm} CE", "मजबूत ट्रेंड + Confluence Score."
+    if bull_score >= 65:
+        return "Bull Call Spread (Moderate Bullish)", f"Buy {atm} CE + Sell {atm + step*2} CE", "कमी खर्चाचा सुरक्षित पर्याय."
+    if bear_score >= 75 and adx >= 25:
+        return "Long Put (Aggressive Bearish)", f"Buy {atm} PE", "मजबूत मंदी + Confluence Score."
+    if bear_score >= 65:
+        return "Bear Put Spread (Moderate Bearish)", f"Buy {atm} PE + Sell {atm - step*2} PE", "कमी खर्चाचा सुरक्षित पर्याय."
+    return "No Trade / Wait & Watch", "सध्या कोणतीही स्ट्राइक घेऊ नका", "स्पष्ट ट्रेंड नाही, Theta Decay चा धोका."
+
+
+def get_index_options_summary(symbol="^NSEI", name="NIFTY", step=50):
+    try:
+        import yfinance as yf
+        df = yf.download(symbol, period="5d", interval="15m", progress=False)
+        if df is None or df.empty:
+            return f"⚠️ सध्या {name} डेटा उपलब्ध नाही."
+        if hasattr(df.columns, "levels"):
+            df.columns = [c[0] for c in df.columns]
+
+        close = df["Close"].dropna()
+        high = df["High"].dropna()
+        low = df["Low"].dropna()
+        spot = round(float(close.iloc[-1]), 2)
+        atm_strike = round(spot / step) * step
+
+        ema9 = float(close.ewm(span=9, adjust=False).mean().iloc[-1])
+        ema21 = float(close.ewm(span=21, adjust=False).mean().iloc[-1])
+        ema50 = float(close.ewm(span=50, adjust=False).mean().iloc[-1])
+
+        delta = close.diff()
+        gain = delta.clip(lower=0).rolling(14).mean()
+        loss = (-delta.clip(upper=0)).rolling(14).mean()
+        rs = gain / loss.replace(0, float("nan"))
+        rsi_series = 100 - (100 / (1 + rs))
+        rsi_val = round(float(rsi_series.iloc[-1]), 1) if not rsi_series.dropna().empty else 50.0
+
+        adx = calculate_adx(high, low, close, 14)
+        vix = get_india_vix()
+        expiry_note = get_expiry_warning(name)
+        recent_high = round(float(high.tail(20).max()), 2)
+        recent_low = round(float(low.tail(20).min()), 2)
+        prev_close = float(close.iloc[-2])
+
+        bull_score, bear_score = 0, 0
+        if ema9 > ema21: bull_score += 25
+        else: bear_score += 25
+        if spot > ema50: bull_score += 20
+        else: bear_score += 20
+        if 55 <= rsi_val < 70: bull_score += 25
+        elif 30 < rsi_val <= 45: bear_score += 25
+        if spot > prev_close: bull_score += 15
+        else: bear_score += 15
+        if spot >= (recent_low + (recent_high - recent_low) * 0.6): bull_score += 15
+        elif spot <= (recent_low + (recent_high - recent_low) * 0.4): bear_score += 15
+
+        strat_name, strat_strikes, strat_reason = select_option_strategy(
+            name, atm_strike, step, bull_score, bear_score, adx, vix, rsi_val
+        )
+        overall_bias = 'BULLISH' if bull_score >= 70 else 'BEARISH' if bear_score >= 70 else 'NEUTRAL'
+        _, corr_note = get_multi_index_confirmation(name, overall_bias)
+        vix_txt = f"{vix}" if vix is not None else "N/A"
+
+        msg = (
+            f"📊 *{name} OPTIONS (15m)*\n"
+            f"• Spot: *{spot}* | ATM: *{atm_strike}*\n"
+            f"• Sup: *{recent_low}* | Res: *{recent_high}*\n"
+            f"• RSI: *{rsi_val}* | ADX: *{adx}* | VIX: *{vix_txt}*\n"
+            f"• Score — Bull: *{bull_score}* | Bear: *{bear_score}*\n"
+            f"• 🔗 *Correlation:* {corr_note}\n"
+            f"• 🎯 *बेस्ट स्ट्रॅटेजी:* {strat_name}\n"
+            f"• 📌 *Strikes:* `{strat_strikes}`\n"
+            f"• 💡 *कारण:* {strat_reason}"
+        )
+        if expiry_note:
+            msg += f"\n{expiry_note}"
+        return msg
+    except Exception as e:
+        return f"⚠️ {name} डेटा एरर: {str(e)}"
+
+
 def check_mtf_confirmation(symbol, bias):
     if not STATE.get('mtf_filter_enabled', True):
         return True, 'MTF OFF'
@@ -345,7 +426,7 @@ def check_mtf_confirmation(symbol, bias):
         return True, '15m BULLISH'
     if bias == 'BEARISH' and m15['ema9'] <= m15['ema20']:
         return True, '15m BEARISH'
-    return False, f"15m conflict ({'EMA9>EMA20' if m15['ema9'] > m15['ema20'] else 'EMA9<EMA20'})"
+    return False, "15m conflict"
 
 
 def ai_second_opinion(item, nifty_regime):
@@ -361,9 +442,8 @@ def ai_second_opinion(item, nifty_regime):
     try:
         txt = ask_ai(prompt, timeout=18)
         return (not txt.upper().startswith('SKIP')), txt[:200]
-    except Exception as exc:
-        log.warning('AI filter unavailable: %s', exc)
-    return True, 'AI unavailable (fallback)'
+    except Exception:
+        return True, 'AI unavailable (fallback)'
 
 
 def news_scan():
@@ -394,26 +474,16 @@ def news_scan():
 
 def analyze(m):
     score, reasons = 0, []
-    if m['ema9'] > m['ema20']:
-        score += 15; reasons.append('EMA9>EMA20')
-    else:
-        score -= 15; reasons.append('EMA9<EMA20')
-    if m['ema20'] > m['ema50']:
-        score += 15; reasons.append('EMA20>EMA50')
-    else:
-        score -= 15; reasons.append('EMA20<EMA50')
-    if m['rsi'] is not None and 52 <= m['rsi'] <= 68:
-        score += 10; reasons.append('RSI+')
-    elif m['rsi'] is not None and 32 <= m['rsi'] <= 45:
-        score -= 10; reasons.append('RSI-')
-    breakout = m['price'] > m['high20']
-    breakdown = m['price'] < m['low20']
-    if breakout:
-        score += 30; reasons.append('20-bar breakout')
-    if breakdown:
-        score -= 30; reasons.append('20-bar breakdown')
-    if m['volratio'] >= 1.5:
-        score += 20 if score >= 0 else -20; reasons.append('Volume OK')
+    if m['ema9'] > m['ema20']: score += 15; reasons.append('EMA9>EMA20')
+    else: score -= 15; reasons.append('EMA9<EMA20')
+    if m['ema20'] > m['ema50']: score += 15; reasons.append('EMA20>EMA50')
+    else: score -= 15; reasons.append('EMA20<EMA50')
+    if m['rsi'] is not None and 52 <= m['rsi'] <= 68: score += 10; reasons.append('RSI+')
+    elif m['rsi'] is not None and 32 <= m['rsi'] <= 45: score -= 10; reasons.append('RSI-')
+    breakout, breakdown = m['price'] > m['high20'], m['price'] < m['low20']
+    if breakout: score += 30; reasons.append('20-bar breakout')
+    if breakdown: score -= 30; reasons.append('20-bar breakdown')
+    if m['volratio'] >= 1.5: score += 20 if score >= 0 else -20; reasons.append('Volume OK')
     bias = 'BULLISH' if score >= 55 else 'BEARISH' if score <= -55 else 'NEUTRAL'
     return {'raw': score, 'score': min(100, abs(score)), 'bias': bias, 'breakout': breakout, 'breakdown': breakdown, 'reasons': reasons}
 
@@ -455,7 +525,7 @@ def update_paper_trades(market_data, force_squareoff=False):
         if not m:
             continue
         entry, old_stop = float(trade['entry']), float(trade['stop'])
-        atr_value, direction, price = float(m.get('atr') or 0), trade['direction'], float(m['price'])
+        atr_val, direction, price = float(m.get('atr') or 0), trade['direction'], float(m['price'])
         trade.setdefault('best_price', entry)
         trade.setdefault('break_even', False)
         trade.setdefault('be_alerted', False)
@@ -470,14 +540,12 @@ def update_paper_trades(market_data, force_squareoff=False):
                 trade['break_even'] = True; changed = True
                 if not trade['be_alerted']:
                     trade['be_alerted'] = True; be_events.append(dict(trade))
-            if trade['break_even'] and atr_value > 0:
-                trailing = trade['best_price'] - atr_value
+            if trade['break_even'] and atr_val > 0:
+                trailing = trade['best_price'] - atr_val
                 if trailing > float(trade['stop']):
                     trade['stop'] = round(trailing, 2); changed = True
-            if float(m['bar_low']) <= float(trade['stop']):
-                exit_price, reason = float(trade['stop']), 'TRAILING / STOP LOSS'
-            elif float(m['bar_high']) >= float(trade['target']):
-                exit_price, reason = float(trade['target']), 'TARGET'
+            if float(m['bar_low']) <= float(trade['stop']): exit_price, reason = float(trade['stop']), 'TRAILING / STOP LOSS'
+            elif float(m['bar_high']) >= float(trade['target']): exit_price, reason = float(trade['target']), 'TARGET'
         else:
             trade['best_price'] = min(float(trade['best_price']), float(m['bar_low']))
             risk = float(trade.get('initial_stop', old_stop)) - entry
@@ -486,185 +554,98 @@ def update_paper_trades(market_data, force_squareoff=False):
                 trade['break_even'] = True; changed = True
                 if not trade['be_alerted']:
                     trade['be_alerted'] = True; be_events.append(dict(trade))
-            if trade['break_even'] and atr_value > 0:
-                trailing = trade['best_price'] + atr_value
+            if trade['break_even'] and atr_val > 0:
+                trailing = trade['best_price'] + atr_val
                 if trailing < float(trade['stop']):
                     trade['stop'] = round(trailing, 2); changed = True
-            if float(m['bar_high']) >= float(trade['stop']):
-                exit_price, reason = float(trade['stop']), 'TRAILING / STOP LOSS'
-            elif float(m['bar_low']) <= float(trade['target']):
-                exit_price, reason = float(trade['target']), 'TARGET'
-        if exit_price is None:
-            continue
-        points = exit_price - entry if direction == 'BUY' else entry - exit_price
-        pnl = round(points * trade['quantity'], 2)
-        trade.update({'status': 'CLOSED', 'exit': round(exit_price, 2), 'closed_at': datetime.now(IST).isoformat(), 'reason': reason, 'pnl': pnl})
-        STATE['capital'] = round(STATE['capital'] + pnl, 2)
-        STATE['daily_pnl'] = round(STATE['daily_pnl'] + pnl, 2)
-        STATE['trades'].append(trade)
-        del STATE['active'][symbol]
-        closed.append(trade); changed = True
-    if STATE['daily_pnl'] <= -STARTING_CAPITAL * MAX_DAILY_LOSS:
-        STATE['daily_locked'] = True
-    if changed or closed:
+            if float(m['bar_high']) >= float(trade['stop']): exit_price, reason = float(trade['stop']), 'TRAILING / STOP LOSS'
+            elif float(m['bar_low']) <= float(trade['target']): exit_price, reason = float(trade['target']), 'TARGET'
+
+        if exit_price is not None:
+            qty = int(trade['quantity'])
+            pnl = (exit_price - entry) * qty if direction == 'BUY' else (entry - exit_price) * qty
+            trade['exit'] = round(exit_price, 2)
+            trade['pnl'] = round(pnl, 2)
+            trade['reason'] = reason
+            trade['closed_at'] = datetime.now(IST).isoformat()
+            trade['status'] = 'CLOSED'
+            STATE['capital'] = round(float(STATE['capital']) + pnl, 2)
+            STATE['daily_pnl'] = round(float(STATE['daily_pnl']) + pnl, 2)
+            if STATE['daily_pnl'] <= -(STARTING_CAPITAL * MAX_DAILY_LOSS):
+                STATE['daily_locked'] = True
+            STATE['trades'].append(trade)
+            del STATE['active'][symbol]
+            closed.append(trade)
+            changed = True
+    if changed:
         save_state()
     return closed, be_events
 
 
 def monitor_active_trades():
-    if not STATE.get('active') or not market_open():
+    if not STATE['active']:
         return [], []
-    markets = {}
-    for symbol in list(STATE['active'].keys()):
-        m = feed.get(symbol)
+    md = {}
+    for sym in list(STATE['active'].keys()):
+        m = feed.get(sym, interval='5m', range_='5d')
         if m:
-            markets[symbol] = m
-    return update_paper_trades(markets, force_squareoff=is_squareoff_time())
+            md[sym] = m
+    return update_paper_trades(md, force_squareoff=is_squareoff_time())
 
 
 def scan():
+    reset_day_if_needed()
     new_news = news_scan()
-    nifty_regime, _ = get_nifty_regime()
-    markets, opportunities = {}, []
-    for symbol in SYMBOLS:
-        m = feed.get(symbol)
+    regime, _ = get_nifty_regime()
+    md, opps = {}, []
+    for sym in SYMBOLS:
+        m = feed.get(sym, interval='5m', range_='5d')
         if not m:
             continue
-        markets[symbol] = m
+        md[sym] = m
         tech = analyze(m)
-        relevant = [n for n in new_news if symbol in n['symbols']]
-        positive = any(n['sentiment'] == 'POSITIVE' and n['impact'] != 'LOW' for n in relevant)
-        negative = any(n['sentiment'] == 'NEGATIVE' and n['impact'] != 'LOW' for n in relevant)
-        strategies = []
-        if positive and tech['breakout'] and m['volratio'] >= 1.2:
-            strategies.append(('NEWS_BREAKOUT', min(95, tech['score'] + 15)))
-        if negative and tech['breakdown'] and m['volratio'] >= 1.2:
-            strategies.append(('NEWS_BREAKDOWN', min(95, tech['score'] + 15)))
-        if tech['score'] >= 55:
-            strategies.append(('MOMENTUM', tech['score']))
-        if strategies:
-            opportunities.append({'symbol': symbol, 'market': m, 'technical': tech, 'news': relevant, 'strategies': strategies, 'nifty_regime': nifty_regime})
-
-    closed, be_events = update_paper_trades(markets, force_squareoff=is_squareoff_time())
-    opened, skipped = [], []
-    if market_open() and not is_squareoff_time() and not STATE['daily_locked']:
-        for item in opportunities:
+        if tech['bias'] != 'NEUTRAL':
+            rel_news = [n for n in STATE['news'][-200:] if sym in n.get('symbols', [])]
+            opps.append({'symbol': sym, 'market': m, 'technical': tech, 'news': rel_news})
+    opps.sort(key=lambda x: x['technical']['score'], reverse=True)
+    STATE['opportunities'] = opps[:20]
+    STATE['last_scan'] = {
+        'time': datetime.now(IST).strftime('%H:%M IST'),
+        'regime': regime,
+        'top': [{'symbol': o['symbol'], 'bias': o['technical']['bias'], 'score': o['technical']['score']} for o in opps[:5]],
+        'total_opps': len(opps),
+    }
+    closed, be_events = update_paper_trades(md, force_squareoff=is_squareoff_time())
+    opened = []
+    if STATE.get('auto_enabled') and not STATE['daily_locked'] and not is_squareoff_time():
+        for item in opps[:10]:
             if len(STATE['active']) >= MAX_ACTIVE_TRADES:
                 break
-            sym, tech = item['symbol'], item['technical']
-            best_strat, best_score = max(item['strategies'], key=lambda x: x[1])
-            if best_score < 60 or sym in STATE['active']:
+            sym = item['symbol']
+            if sym in STATE['active'] or item['technical']['score'] < 65:
                 continue
-            mtf_ok, mtf_note = check_mtf_confirmation(sym, tech['bias'])
-            if not mtf_ok:
-                skipped.append(f"{sym}: {mtf_note}"); continue
-            ai_ok, ai_note = ai_second_opinion(item, nifty_regime)
-            if not ai_ok:
-                skipped.append(f"{sym}: AI SKIP - {ai_note}"); continue
-            if STATE.get('auto_enabled', False):
-                tr = open_paper_trade(sym, item['market'], tech, best_strat, ai_note=ai_note, mtf_note=mtf_note)
-                if tr:
-                    opened.append(tr)
-
-    STATE['last_scan'] = {
-        'time': datetime.now(IST).strftime('%H:%M IST'), 'nifty_regime': nifty_regime,
-        'opportunities_count': len(opportunities),
-        'top': [f"{o['symbol']} ({o['technical']['bias']} {o['technical']['score']})" for o in opportunities[:5]],
-        'skipped': skipped[:5],
-    }
-    STATE['opportunities'] = opportunities[:10]
+            ok_mtf, mtf_note = check_mtf_confirmation(sym, item['technical']['bias'])
+            if not ok_mtf:
+                continue
+            ok_ai, ai_note = ai_second_opinion(item, regime)
+            if not ok_ai:
+                continue
+            t = open_paper_trade(sym, item['market'], item['technical'], 'AUTO V9', ai_note, mtf_note)
+            if t:
+                opened.append(t)
     save_state()
-    return new_news, opportunities, opened, closed, be_events, skipped, nifty_regime
+    return new_news, opps, opened, closed, be_events, [], regime
 
 
-def money(x):
-    return f"₹{x:,.2f}"
-
-
-tg_app = None
-
-
-async def send(text):
-    if tg_app and CHAT_ID:
-        try:
-            await tg_app.bot.send_message(chat_id=CHAT_ID, text=text[:4000])
-        except Exception as e:
-            log.warning('Telegram send failed: %s', e)
-
-
-async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🔱 MAHAKALI SUPREME V9 तयार आहे (Paper Mode ONLY).\nकमांड्स: /status /scan /ai_on /ai_off /mtf_on /mtf_off /auto_on /auto_off\nकिंवा थेट मराठीत प्रश्न विचारा!")
-
-
-async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    reset_day_if_needed()
-    active_txt = "\n".join(f"• {t['symbol']} {t['direction']} | Entry: ₹{t['entry']} | SL: ₹{t['stop']} | T: ₹{t['target']}" for t in STATE['active'].values()) or "कोणताही चालू ट्रेड नाही."
-    await update.message.reply_text(
-        f"📊 स्थिती (Paper Mode)\nभांडवल: {money(STATE['capital'])}\nआजचा PnL: {money(STATE['daily_pnl'])}\n"
-        f"Daily Lock: {'ON' if STATE['daily_locked'] else 'OFF'}\nAuto Trade: {'ON' if STATE['auto_enabled'] else 'OFF'}\n"
-        f"AI Filter: {'ON' if STATE['ai_filter_enabled'] else 'OFF'} ({'Gemini' if GEMINI_API_KEY else 'Pollinations'})\n"
-        f"MTF Filter: {'ON' if STATE['mtf_filter_enabled'] else 'OFF'}\n\nचालू ट्रेड्स ({len(STATE['active'])}):\n{active_txt}"
-    )
-
-
-async def cmd_scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🔍 मार्केट स्कॅन सुरू आहे...")
-    new_news, opps, opened, closed, be_events, skipped, regime = await asyncio.to_thread(scan)
-    top_txt = "\n".join(f"• {o['symbol']} {o['technical']['bias']} ({o['technical']['score']}/100)" for o in opps[:5]) or "सध्या कोणताही स्ट्रॉंग सेटअप नाही."
-    await update.message.reply_text(f"✅ स्कॅन पूर्ण | NIFTY 15m: {regime}\nनवीन बातम्या: {len(new_news)}\nटॉप संधी ({len(opps)}):\n{top_txt}")
-
-
-async def cmd_ai_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    STATE['ai_filter_enabled'] = True; save_state()
-    await update.message.reply_text("🧠 Hybrid AI Filter: ON")
-
-
-async def cmd_ai_off(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    STATE['ai_filter_enabled'] = False; save_state()
-    await update.message.reply_text("🧠 Hybrid AI Filter: OFF")
-
-
-async def cmd_mtf_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    STATE['mtf_filter_enabled'] = True; save_state()
-    await update.message.reply_text("⏱ 15m MTF Filter: ON")
-
-
-async def cmd_mtf_off(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    STATE['mtf_filter_enabled'] = False; save_state()
-    await update.message.reply_text("⏱ 15m MTF Filter: OFF")
-
-
-async def cmd_auto_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    STATE['auto_enabled'] = True; save_state()
-    await update.message.reply_text("🤖 Auto Paper Trading: ON")
-
-
-async def cmd_auto_off(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    STATE['auto_enabled'] = False; save_state()
-    await update.message.reply_text("🤖 Auto Paper Trading: OFF")
-
-
-async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def chat(update, context):
     latest = STATE.get('last_scan') or {}
     user_msg = update.message.text or ""
     prompt = f"तू Mahakali Supreme V9 आहेस. मराठीत थोडक्यात व अचूक उत्तर दे.\nमार्केट डेटा: {latest}\nप्रश्न: {user_msg}"
     try:
         answer = await asyncio.to_thread(ask_ai, prompt, 25)
     except Exception as e:
-        answer = f"AI उत्तर सध्या उपलब्ध नाही. (कारण: {str(e)[:150]})"
+        answer = f"AI उत्तर सध्या उपलब्ध नाही. ({str(e)[:120]})"
     await update.message.reply_text(answer[:4000])
-
-
-web = Flask(__name__)
-
-
-@web.route('/')
-def health():
-    return 'Mahakali Supreme V9 is running - MTF + AI + Live Exit Monitor'
-
-
-def run_web():
-    web.run(host='0.0.0.0', port=int(os.getenv('PORT', '10000')))
 
 
 async def monitor_cycle():
@@ -673,6 +654,7 @@ async def monitor_cycle():
         for t in be_events:
             await send(f"🔒 BREAK-EVEN LOCKED (+1R)\n{t['symbol']} {t['direction']}\nSL आता Entry (₹{t['entry']}) वर लॉक केला आहे.")
         for trade in closed:
+            log_to_journal(trade)
             icon = '✅' if trade['pnl'] > 0 else '❌'
             await send(f"{icon} PAPER TRADE CLOSED ({trade['reason']})\n{trade['symbol']} {trade['direction']}\nEntry: ₹{trade['entry']} → Exit: ₹{trade['exit']}\nPnL: {money(trade['pnl'])}\nनवीन भांडवल: {money(STATE['capital'])}")
     except Exception as e:
@@ -685,53 +667,121 @@ async def scan_cycle():
     try:
         _, _, opened, closed, be_events, _, _ = await asyncio.to_thread(scan)
         for t in opened:
-            await send(f"🚀 NEW PAPER TRADE ({t['strategy']})\n{t['symbol']} {t['direction']} | Qty: {t['quantity']}\nEntry: ₹{t['entry']} | SL: ₹{t['stop']} | Target: ₹{t['target']}\nAI: {t.get('ai_note', '')}")
+            await send(f"🚀 *NEW AUTO PAPER TRADE ({t['strategy']})*\n{t['symbol']} {t['direction']} | Qty: {t['quantity']}\nEntry: ₹{t['entry']} | SL: ₹{t['stop']} | Target: ₹{t['target']}\nAI: {t.get('ai_note', '')}")
         for t in be_events:
             await send(f"🔒 BREAK-EVEN LOCKED (+1R): {t['symbol']} SL @ ₹{t['entry']}")
         for trade in closed:
+            log_to_journal(trade)
             icon = '✅' if trade['pnl'] > 0 else '❌'
             await send(f"{icon} PAPER TRADE CLOSED ({trade['reason']})\n{trade['symbol']} {trade['direction']} | PnL: {money(trade['pnl'])}")
     except Exception as e:
         log.warning('Scan cycle failed: %s', e)
 
-async def cmd_options(update, context):
-    await update.message.reply_text("⏳ Nifty Option Chain स्कॅन सुरू आहे...")
-    res = get_nifty_options_summary()
-    await update.message.reply_text(res)
-    
+
+async def options_auto_cycle():
+    if not market_open():
+        return
+    indices = [
+        ('^NSEI', 'NIFTY', 50),
+        ('^NSEBANK', 'BANKNIFTY', 100),
+        ('^BSESN', 'SENSEX', 100),
+        ('NIFTY_FIN_SERVICE.NS', 'FINNIFTY', 50),
+    ]
+    for symbol, name, step in indices:
+        try:
+            res = await asyncio.to_thread(get_index_options_summary, symbol, name, step)
+            if 'Aggressive' in res or 'Spread' in res or 'Long Strangle' in res:
+                await send(f"🔥 *ऑटो ऑप्शन सिग्नल सापडला!*\n\n{res}")
+        except Exception as e:
+            log.warning('Auto option scan failed for %s: %s', name, e)
+
+
+async def daily_summary_cycle():
+    reset_day_if_needed()
+    active_txt = "\n".join(f"• {t['symbol']} {t['direction']} | Entry: ₹{t['entry']} | SL: ₹{t['stop']}" for t in STATE['active'].values()) or "कोणताही चालू ट्रेड नाही."
+    await send(f"📋 *आजचा फायनल ऑटो रिपोर्ट ({STATE['daily_date']})*\n• भांडवल: {money(STATE['capital'])}\n• आजचा PnL: {money(STATE['daily_pnl'])}\n• चालू ट्रेड्स ({len(STATE['active'])}):\n{active_txt}")
+
+
+async def weekly_ai_audit_cycle():
+    try:
+        if not JOURNAL_FILE.exists():
+            return
+        journal = json.loads(JOURNAL_FILE.read_text(encoding='utf-8'))
+        if not journal:
+            return
+        prompt = f"तू Mahakali Supreme V9 चा Trading Auditor आहेस. खालील ट्रेड्सचे विश्लेषण करून मराठीत ४-५ बुलेट्समध्ये सांग की कोणती स्ट्रॅटेजी चांगली चालली आणि काय सुधारावे:\n{json.dumps(journal[-30:], ensure_ascii=False)}"
+        report = await asyncio.to_thread(ask_ai, prompt, 25)
+        await send(f"🧠 *वीकली AI ऑडिट रिपोर्ट*\n\n{report[:3500]}")
+    except Exception as e:
+        log.warning("Weekly AI audit failed: %s", e)
+
+
+web = Flask(__name__)
+
+
+@web.route('/')
+def dashboard():
+    reset_day_if_needed()
+    capital = STATE.get('capital', STARTING_CAPITAL)
+    pnl = STATE.get('daily_pnl', 0.0)
+    pnl_color = '#00e676' if pnl >= 0 else '#ff5252'
+    auto_txt = 'ON' if STATE.get('auto_enabled') else 'OFF'
+    ai_txt = 'ON' if STATE.get('ai_filter_enabled') else 'OFF'
+    mtf_txt = 'ON' if STATE.get('mtf_filter_enabled') else 'OFF'
+    last_scan = STATE.get('last_scan') or {}
+    regime = last_scan.get('regime', 'N/A') if isinstance(last_scan, dict) else 'N/A'
+
+    active_rows = "".join(
+        f"""<div class="card trade-card"><div class="row"><span class="sym">{t.get('symbol')}</span><span class="badge" style="background:{'#00e676' if t.get('direction')=='BUY' else '#ff5252'}22;color:{'#00e676' if t.get('direction')=='BUY' else '#ff5252'};">{t.get('direction')}</span></div><div class="details"><div>Entry: <b>₹{t.get('entry')}</b></div><div>SL: <b>₹{t.get('stop')}</b></div><div>Target: <b>₹{t.get('target')}</b></div><div>Qty: <b>{t.get('quantity')}</b></div></div></div>"""
+        for t in STATE.get('active', {}).values()
+    ) or '<div class="empty">सध्या कोणताही चालू ट्रेड नाही.</div>'
+
+    opps_rows = "".join(
+        f"""<div class="opp-row"><span>{o.get('symbol','').replace('.NS','')}</span><span style="color:{'#00e676' if o.get('technical',{}).get('bias')=='BULLISH' else '#ff5252'};font-weight:bold;">{o.get('technical',{}).get('bias')} ({o.get('technical',{}).get('score',0)}/100)</span></div>"""
+        for o in STATE.get('opportunities', [])[:6]
+    ) or '<div class="empty">पुढच्या स्कॅनची वाट पाहत आहे...</div>'
+
+    now_str = datetime.now(IST).strftime('%d %b %Y, %I:%M %p IST')
+    return f"""<!DOCTYPE html><html lang="mr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta http-equiv="refresh" content="30"><title>Mahakali Supreme V9</title><style>*{{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}}body{{background:#0d1117;color:#e6edf3;padding:14px;max-width:480px;margin:auto}}.header{{margin-bottom:14px}}.title{{font-size:19px;font-weight:700;color:#ffd700}}.sub{{font-size:11px;color:#8b949e}}.live-dot{{height:9px;width:9px;background:#00e676;border-radius:50%;display:inline-block;margin-right:5px;box-shadow:0 0 8px #00e676}}.grid{{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}}.card{{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:12px}}.label{{font-size:11px;color:#8b949e;margin-bottom:4px}}.val{{font-size:18px;font-weight:700}}.status-bar{{display:flex;justify-content:space-between;background:#161b22;border:1px solid #30363d;border-radius:10px;padding:10px 12px;font-size:12px;margin-bottom:14px}}.sec-title{{font-size:14px;font-weight:600;margin:14px 0 8px;color:#c9d1d9}}.trade-card{{margin-bottom:8px}}.row{{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}}.sym{{font-weight:700;font-size:15px}}.badge{{padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700}}.details{{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;color:#8b949e}}.details b{{color:#e6edf3}}.opp-row{{display:flex;justify-content:space-between;padding:9px 12px;background:#161b22;border:1px solid #30363d;border-radius:8px;margin-bottom:6px;font-size:13px}}.empty{{text-align:center;color:#8b949e;font-size:12px;padding:14px;background:#161b22;border-radius:10px;border:1px dashed #30363d}}.footer{{text-align:center;font-size:11px;color:#6e7681;margin-top:16px}}</style></head><body><div class="header"><div class="title">🔱 Mahakali Supreme V9</div><div class="sub"><span class="live-dot"></span>Full Auto Mode • {now_str}</div></div><div class="grid"><div class="card"><div class="label">Paper भांडवल</div><div class="val">₹{capital:,.2f}</div></div><div class="card"><div class="label">आजचा PnL</div><div class="val" style="color:{pnl_color};">₹{pnl:,.2f}</div></div></div><div class="status-bar"><div>Auto: <b style="color:#00e676;">{auto_txt}</b></div><div>AI: <b>{ai_txt}</b></div><div>MTF: <b>{mtf_txt}</b></div><div>NIFTY: <b>{regime}</b></div></div><div class="sec-title">चालू पेपर ट्रेड्स ({len(STATE.get('active', {}))})</div>{active_rows}<div class="sec-title">टॉप स्टॉक्स संधी</div>{opps_rows}<div class="footer">दर ३० सेकंदांनी ऑटो-रिफ्रेश • Paper Trading Only</div></body></html>"""
+
+
+def run_web():
+    web.run(host='0.0.0.0', port=int(os.getenv('PORT', '10000')))
+
+
 def main():
     global tg_app
     threading.Thread(target=run_web, daemon=True).start()
     if not TOKEN:
         raise RuntimeError('TELEGRAM_BOT_TOKEN is missing!')
     tg_app = ApplicationBuilder().token(TOKEN).build()
-    tg_app.add_handler(CommandHandler('start', cmd_start))
-    tg_app.add_handler(CommandHandler('status', cmd_status))
-    tg_app.add_handler(CommandHandler('scan', cmd_scan))
-    tg_app.add_handler(CommandHandler('ai_on', cmd_ai_on))
-    tg_app.add_handler(CommandHandler('ai_off', cmd_ai_off))
-    tg_app.add_handler(CommandHandler('mtf_on', cmd_mtf_on))
-    tg_app.add_handler(CommandHandler('mtf_off', cmd_mtf_off))
-    tg_app.add_handler(CommandHandler('auto_on', cmd_auto_on))
-    tg_app.add_handler(CommandHandler('auto_off', cmd_auto_off))
-    tg_app.add_handler(CommandHandler('options', cmd_options))
-
     tg_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat))
+
     scheduler = AsyncIOScheduler(timezone=IST)
     scheduler.add_job(monitor_cycle, 'interval', seconds=60)
     scheduler.add_job(scan_cycle, 'interval', minutes=5)
+    scheduler.add_job(options_auto_cycle, 'interval', minutes=15)
+    scheduler.add_job(daily_summary_cycle, 'cron', day_of_week='mon-fri', hour=15, minute=20)
+    scheduler.add_job(weekly_ai_audit_cycle, 'cron', day_of_week='fri', hour=15, minute=45)
 
-   
-       
-       
     async def post_init(app):
         scheduler.start()
-        await send("🔱 Mahakali Supreme V9 Live! MTF + Hybrid AI + Live Exit Monitor चालू.")
+        await send(
+            "🔱 *Mahakali Supreme V9 — FULL AUTO MODE चालू!*\n"
+            "• स्टॉक्स स्कॅन + ऑटो पेपर ट्रेड: दर ५ मिनिटांनी\n"
+            "• ऑप्शन अलर्ट्स (VIX + ADX + Strategy + Correlation): दर १५ मिनिटांनी\n"
+            "• SL / Target मॉनिटर: दर १ मिनिटांनी\n"
+            "• डेली रिपोर्ट: दुपारी ३:२० | वीकली AI ऑडिट: शुक्रवारी ३:४५ वा."
+        )
+        if market_open():
+            await scan_cycle()
+            await options_auto_cycle()
 
     tg_app.post_init = post_init
     asyncio.set_event_loop(asyncio.new_event_loop())
     tg_app.run_polling(drop_pending_updates=True)
-    
+
 
 if __name__ == '__main__':
     main()
+    
