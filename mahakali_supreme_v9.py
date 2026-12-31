@@ -92,77 +92,70 @@ def ask_ai(prompt, timeout=20):
     
 
 def get_nifty_options_summary():
-    """NSE कडून Nifty Option Chain (PCR, Support, Resistance) आणतो."""
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Accept-Encoding": "gzip, deflate, br",
-    }
-    session = requests.Session()
+    """Yahoo Finance (^NSEI) वापरून Nifty Option Trading साठी Support, Resistance, ATM Strike आणि CE/PE कल देतो."""
     try:
-        # NSE कुकी घेण्यासाठी होमपेजला हिट
-        session.get("https://www.nseindia.com", headers=headers, timeout=10)
-        url = "https://www.nseindia.com/api/option-chain-indices?symbol=NIFTY"
-        r = session.get(url, headers=headers, timeout=12)
-        if r.status_code != 200:
-            return f"⚠️ सध्या NSE Option Chain डेटा उपलब्ध नाही (Status: {r.status_code}). थोड्या वेळाने प्रयत्न करा."
+        import yfinance as yf
+        df = yf.download("^NSEI", period="5d", interval="15m", progress=False)
+        if df is None or df.empty:
+            return "⚠️ सध्या Nifty डेटा उपलब्ध नाही. थोड्या वेळाने प्रयत्न करा."
 
-        data = r.json()
-        records = data.get("records", {})
-        spot = records.get("underlyingValue", 0)
-        expiry_dates = records.get("expiryDates", [])
-        if not expiry_dates or not spot:
-            return "⚠️ Option Chain डेटा रिकामा आला."
+        # MultiIndex असल्यास कॉलम सरळ करणे
+        if hasattr(df.columns, "levels"):
+            df.columns = [c[0] for c in df.columns]
 
-        nearest_exp = expiry_dates[0]
+        close = df["Close"].dropna()
+        high = df["High"].dropna()
+        low = df["Low"].dropna()
+
+        spot = round(float(close.iloc[-1]), 2)
         atm_strike = round(spot / 50) * 50
 
-        total_ce_oi = 0
-        total_pe_oi = 0
-        max_ce_oi = -1
-        max_pe_oi = -1
-        resistance = 0
-        support = 0
+        # EMA 9 आणि EMA 21 ट्रेंड
+        ema9 = float(close.ewm(span=9, adjust=False).mean().iloc[-1])
+        ema21 = float(close.ewm(span=21, adjust=False).mean().iloc[-1])
 
-        for item in records.get("data", []):
-            if item.get("expiryDate") != nearest_exp:
-                continue
-            strike = item.get("strikePrice", 0)
-            ce = item.get("CE", {})
-            pe = item.get("PE", {})
-            ce_oi = ce.get("openInterest", 0)
-            pe_oi = pe.get("openInterest", 0)
+        # RSI (14)
+        delta = close.diff()
+        gain = delta.clip(lower=0).rolling(14).mean()
+        loss = (-delta.clip(upper=0)).rolling(14).mean()
+        rs = gain / loss.replace(0, float("nan"))
+        rsi_series = 100 - (100 / (1 + rs))
+        rsi = round(float(rsi_series.iloc[-1]), 1) if not rsi_series.dropna().empty else 50.0
 
-            total_ce_oi += ce_oi
-            total_pe_oi += pe_oi
+        # तात्काळ Support आणि Resistance (शेवटच्या 20 कॅन्डल्स - 15m)
+        recent_high = round(float(high.tail(20).max()), 2)
+        recent_low = round(float(low.tail(20).min()), 2)
 
-            if ce_oi > max_ce_oi:
-                max_ce_oi = ce_oi
-                resistance = strike
-            if pe_oi > max_pe_oi:
-                max_pe_oi = pe_oi
-                support = strike
-
-        pcr = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else 0
-
-        if pcr > 1.2:
-            bias = "BULLISH (CE साठी अनुकूल)"
-        elif pcr < 0.8:
-            bias = "BEARISH (PE साठी अनुकूल)"
+        # ऑप्शन सिग्नल आणि सल्ला
+        if ema9 > ema21 and rsi > 55 and rsi < 70:
+            bias = f"BULLISH 🟢 ({atm_strike} CE साठी अनुकूल)"
+            plan = f"स्टॉपलॉस: {recent_low} च्या खाली | लक्ष: {recent_high}"
+        elif ema9 < ema21 and rsi < 45 and rsi > 30:
+            bias = f"BEARISH 🔴 ({atm_strike} PE साठी अनुकूल)"
+            plan = f"स्टॉपलॉस: {recent_high} च्या वर | लक्ष: {recent_low}"
+        elif rsi >= 70:
+            bias = "OVERBOUGHT ⚠️ (नवीन CE टाळा, Profit Book करा)"
+            plan = f"Resistance: {recent_high}"
+        elif rsi <= 30:
+            bias = "OVERSOLD ⚠️ (नवीन PE टाळा, Bounce ची शक्यता)"
+            plan = f"Support: {recent_low}"
         else:
-            bias = "SIDEWAYS (ट्रेड टाळा / Wait & Watch)"
+            bias = "SIDEWAYS ⚪ (ट्रेड टाळा / Wait & Watch)"
+            plan = "Theta Decay मुळे सध्या ऑप्शन बाइंग जोखमीचे आहे."
 
         return (
-            f"📊 **NIFTY OPTION CHAIN ({nearest_exp})**\n"
+            f"📊 **NIFTY OPTIONS ANALYSIS (15m)**\n"
             f"• Spot Price: **{spot}**\n"
             f"• ATM Strike: **{atm_strike}**\n"
-            f"• Strong Support (Max Put OI): **{support}**\n"
-            f"• Strong Resistance (Max Call OI): **{resistance}**\n"
-            f"• PCR (Put-Call Ratio): **{pcr}**\n"
-            f"• मार्केट कल: **{bias}**"
+            f"• Support (15m Low): **{recent_low}**\n"
+            f"• Resistance (15m High): **{recent_high}**\n"
+            f"• RSI (14): **{rsi}** | EMA9: **{round(ema9,1)}** / EMA21: **{round(ema21,1)}**\n"
+            f"• मार्केट कल: **{bias}**\n"
+            f"• सल्ला: {plan}"
         )
     except Exception as e:
         return f"⚠️ Option डेटा आणताना अडचण आली: {str(e)}"
+        
         
 def fresh_state():
     return {
