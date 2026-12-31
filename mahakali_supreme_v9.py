@@ -91,7 +91,79 @@ def ask_ai(prompt, timeout=20):
     raise RuntimeError("Sadhya Gemini ani Groq donhi busy aahet. Krupaya thodya velane prayatna kara.")
     
 
+def get_nifty_options_summary():
+    """NSE कडून Nifty Option Chain (PCR, Support, Resistance) आणतो."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Encoding": "gzip, deflate, br",
+    }
+    session = requests.Session()
+    try:
+        # NSE कुकी घेण्यासाठी होमपेजला हिट
+        session.get("https://www.nseindia.com", headers=headers, timeout=10)
+        url = "https://www.nseindia.com/api/option-chain-indices?symbol=NIFTY"
+        r = session.get(url, headers=headers, timeout=12)
+        if r.status_code != 200:
+            return f"⚠️ सध्या NSE Option Chain डेटा उपलब्ध नाही (Status: {r.status_code}). थोड्या वेळाने प्रयत्न करा."
 
+        data = r.json()
+        records = data.get("records", {})
+        spot = records.get("underlyingValue", 0)
+        expiry_dates = records.get("expiryDates", [])
+        if not expiry_dates or not spot:
+            return "⚠️ Option Chain डेटा रिकामा आला."
+
+        nearest_exp = expiry_dates[0]
+        atm_strike = round(spot / 50) * 50
+
+        total_ce_oi = 0
+        total_pe_oi = 0
+        max_ce_oi = -1
+        max_pe_oi = -1
+        resistance = 0
+        support = 0
+
+        for item in records.get("data", []):
+            if item.get("expiryDate") != nearest_exp:
+                continue
+            strike = item.get("strikePrice", 0)
+            ce = item.get("CE", {})
+            pe = item.get("PE", {})
+            ce_oi = ce.get("openInterest", 0)
+            pe_oi = pe.get("openInterest", 0)
+
+            total_ce_oi += ce_oi
+            total_pe_oi += pe_oi
+
+            if ce_oi > max_ce_oi:
+                max_ce_oi = ce_oi
+                resistance = strike
+            if pe_oi > max_pe_oi:
+                max_pe_oi = pe_oi
+                support = strike
+
+        pcr = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else 0
+
+        if pcr > 1.2:
+            bias = "BULLISH (CE साठी अनुकूल)"
+        elif pcr < 0.8:
+            bias = "BEARISH (PE साठी अनुकूल)"
+        else:
+            bias = "SIDEWAYS (ट्रेड टाळा / Wait & Watch)"
+
+        return (
+            f"📊 **NIFTY OPTION CHAIN ({nearest_exp})**\n"
+            f"• Spot Price: **{spot}**\n"
+            f"• ATM Strike: **{atm_strike}**\n"
+            f"• Strong Support (Max Put OI): **{support}**\n"
+            f"• Strong Resistance (Max Call OI): **{resistance}**\n"
+            f"• PCR (Put-Call Ratio): **{pcr}**\n"
+            f"• मार्केट कल: **{bias}**"
+        )
+    except Exception as e:
+        return f"⚠️ Option डेटा आणताना अडचण आली: {str(e)}"
+        
 def fresh_state():
     return {
         'capital': STARTING_CAPITAL,
@@ -591,7 +663,11 @@ async def scan_cycle():
     except Exception as e:
         log.warning('Scan cycle failed: %s', e)
 
-
+async def cmd_options(update, context):
+    await update.message.reply_text("⏳ Nifty Option Chain स्कॅन सुरू आहे...")
+    res = get_nifty_options_summary()
+    await update.message.reply_text(res)
+    
 def main():
     global tg_app
     threading.Thread(target=run_web, daemon=True).start()
@@ -606,13 +682,17 @@ def main():
     tg_app.add_handler(CommandHandler('mtf_on', cmd_mtf_on))
     tg_app.add_handler(CommandHandler('mtf_off', cmd_mtf_off))
     tg_app.add_handler(CommandHandler('auto_on', cmd_auto_on))
-    tg_app.add_handler(CommandHandler('auto_off', cmd_auto_off))
+    tg_app.add_handler(CommandHandler('auto_off', cmd_auto_off))        tg_app.add_handler(CommandHandler('options', cmd_options))
+    tg_app.add_handler(CommandHandler('options', cmd_options))
+
     tg_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, chat))
     scheduler = AsyncIOScheduler(timezone=IST)
     scheduler.add_job(monitor_cycle, 'interval', seconds=60)
     scheduler.add_job(scan_cycle, 'interval', minutes=5)
 
-    
+   
+       
+       
     async def post_init(app):
         scheduler.start()
         await send("🔱 Mahakali Supreme V9 Live! MTF + Hybrid AI + Live Exit Monitor चालू.")
